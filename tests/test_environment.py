@@ -150,3 +150,18 @@ async def test_the_environment_provides_only_the_declared_module_roots(
     assert rejected.is_error
     error = json.loads(rejected.content[0].text)
     assert error["code"] == "import_not_found"
+
+
+async def test_environment_reports_the_effective_limits(
+    start_server, fake_toolchain, monkeypatch
+):
+    fake_toolchain.write_script(version="4.36.0")
+    monkeypatch.setenv("MINERVA_MAX_FILES", "17")
+    monkeypatch.setenv("MINERVA_MAX_BUILD_SECONDS", "42")
+    server = start_server()
+
+    async with server.mcp_client() as session:
+        environment = await server.call_tool(session, "environment", {})
+
+    assert environment["limits"]["max_files"] == 17
+    assert environment["limits"]["max_build_seconds"] == 42
