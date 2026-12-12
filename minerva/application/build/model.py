@@ -54,7 +54,6 @@ class CompilerRun:
     timed_out: bool = False
 
 
-
 @dataclass(frozen=True)
 class Diagnostic:
     file: str
