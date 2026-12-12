@@ -13,7 +13,7 @@ from minerva.application.environment.model import Environment, Limits
 from minerva.application.environment.repository import EnvironmentRepository
 from minerva.application.graph.use_case import PlanBuild
 from minerva.application.snapshot.model import MissingContent, Snapshot, SourceFile
-from minerva.application.snapshot.repository import ContentLookup
+from minerva.application.snapshot.repository import ContentStore
 from minerva.application.snapshot.use_case import SnapshotParser
 
 
@@ -53,7 +53,7 @@ class CompileSnapshot:
         limits: Limits,
         snapshot: SnapshotParser,
         planner: PlanBuild,
-        content: ContentLookup,
+        content: ContentStore,
         budget: DiagnosticBudget | None = None,
         max_concurrent_builds: int | None = None,
     ) -> None:
@@ -73,6 +73,7 @@ class CompileSnapshot:
         roots: Sequence[str] | None,
     ) -> BuildResult | MissingContent:
         snapshot = self._snapshot.parse(arguments, roots)
+        self._remember_content(snapshot)
         resolved = self._resolve_content(snapshot)
         if isinstance(resolved, MissingContent):
             return resolved
@@ -114,6 +115,16 @@ class CompileSnapshot:
             diagnostics=returned,
             dropped=dropped,
         )
+
+    def _remember_content(self, snapshot: Snapshot) -> None:
+        """Persist every inline entry, even when this round still lacks others.
+
+        Partial uploads are normal: each round carries the complete manifest but
+        only some contents, so content must be kept as soon as it is valid.
+        """
+        for source in snapshot.files:
+            if source.content is not None:
+                self._content.store(source.digest, source.content)
 
     def _resolve_content(self, snapshot: Snapshot) -> Snapshot | MissingContent:
         files: list[SourceFile] = []

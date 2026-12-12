@@ -127,5 +127,12 @@ def start_server():
 
 
 @pytest.fixture
-def server(fake_toolchain, start_server):
+def content_cache_dir(tmp_path, monkeypatch):
+    cache_dir = tmp_path / "minerva-cache"
+    monkeypatch.setenv("MINERVA_CACHE_DIR", str(cache_dir))
+    return cache_dir
+
+
+@pytest.fixture
+def server(fake_toolchain, content_cache_dir, start_server):
     return start_server()
