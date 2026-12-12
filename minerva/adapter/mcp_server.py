@@ -14,6 +14,7 @@ from minerva.application.environment.model import Limits
 from minerva.application.environment.repository import EnvironmentRepository
 from minerva.application.environment.use_case import ResolveEnvironment
 from minerva.application.graph.use_case import PlanBuild
+from minerva.application.snapshot.archive import ArchiveDecoder
 from minerva.application.snapshot.model import SnapshotError
 from minerva.application.snapshot.use_case import SnapshotParser
 from minerva.config import Settings
@@ -67,6 +68,7 @@ class MinervaServer:
             snapshot=SnapshotParser(),
             planner=PlanBuild(),
             content=EmptyContentStore(),
+            archive=ArchiveDecoder(),
             max_concurrent_builds=settings.max_concurrent_builds,
         )
         tools = MinervaTools(environment, build, settings.limits)
