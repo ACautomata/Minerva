@@ -35,8 +35,15 @@ class SourceFile:
 
 @dataclass(frozen=True)
 class Snapshot:
+    """Validated snapshot files and their roots.
+
+    ``roots`` is ``None`` until every file's imports are known: a digest-only
+    entry carries no bytes, so roots can only be inferred after its content has
+    been resolved. A snapshot handed to the planner always has concrete roots.
+    """
+
     files: tuple[SourceFile, ...]
-    roots: tuple[str, ...]
+    roots: tuple[str, ...] | None
 
 
 @dataclass(frozen=True)

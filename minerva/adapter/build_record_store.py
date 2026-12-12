@@ -40,7 +40,14 @@ class FileBuildRecordStore:
 
     def load(self, build_id: str) -> BuildRecord | None:
         try:
-            payload = json.loads(self._path(build_id).read_text(encoding="utf-8"))
+            path = self._path(build_id)
+        except ValueError:
+            # An id that cannot name a record is simply absent: the use case
+            # reports the contractual ``build_not_found`` / ``not_found``
+            # instead of a generic internal fault.
+            return None
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
         except (FileNotFoundError, json.JSONDecodeError):
             return None
         if not isinstance(payload, dict):

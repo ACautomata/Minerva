@@ -99,7 +99,7 @@ class MinervaServer:
             sandbox=SandboxFactory.from_settings(settings),
             modules=CompileModules(LeanCompiler(settings.lean_bin), module_cache),
             limits=settings.limits,
-            snapshot=SnapshotParser(),
+            snapshot=SnapshotParser(settings.limits),
             planner=PlanBuild(),
             content=FileContentStore(settings.cache_dir),
             archive=ArchiveDecoder(),

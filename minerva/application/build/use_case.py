@@ -294,7 +294,8 @@ class CompileSnapshot:
                 files.append(self._snapshot.with_content(source, content))
         if missing:
             return MissingContent(paths=tuple(missing))
-        return Snapshot(files=tuple(files), roots=snapshot.roots)
+        resolved = Snapshot(files=tuple(files), roots=snapshot.roots)
+        return self._snapshot.with_resolved_roots(resolved)
 
 
 class BuildIdentity:
