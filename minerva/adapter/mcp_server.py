@@ -1,16 +1,21 @@
+import json
 from typing import Any
 
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from starlette.types import ASGIApp
 
 from minerva.adapter.auth import BearerAuthMiddleware, MCPTransportMiddleware
+from minerva.adapter.content_store import EmptyContentStore
 from minerva.adapter.lean_compiler import LeanCompiler, LeanToolchain
 from minerva.adapter.sandbox import TemporaryBuildSandbox
 from minerva.application.build.use_case import CompileSnapshot
 from minerva.application.environment.model import Limits
 from minerva.application.environment.repository import EnvironmentRepository
 from minerva.application.environment.use_case import ResolveEnvironment
-from minerva.application.snapshot.model import Snapshot
+from minerva.application.graph.use_case import PlanBuild
+from minerva.application.snapshot.model import SnapshotError
+from minerva.application.snapshot.use_case import SnapshotParser
 from minerva.config import Settings
 
 
@@ -37,8 +42,13 @@ class MinervaTools:
         roots: list[str] | None = None,
         wait_ms: int = 3000,
     ) -> dict[str, Any]:
-        parsed = Snapshot.from_arguments(snapshot, roots)
-        return self._build.execute(parsed).to_dict()
+        try:
+            result = self._build.execute(snapshot, roots)
+        except SnapshotError as error:
+            raise ToolError(
+                json.dumps(error.to_dict(), ensure_ascii=False, separators=(",", ":"))
+            ) from None
+        return result.to_dict()
 
 
 class MinervaServer:
@@ -49,6 +59,9 @@ class MinervaServer:
             environment=environment,
             sandbox=TemporaryBuildSandbox(),
             compiler=LeanCompiler(settings.lean_bin),
+            snapshot=SnapshotParser(),
+            planner=PlanBuild(),
+            content=EmptyContentStore(),
         )
         tools = MinervaTools(environment, build, settings.limits)
         self._mcp = MCPServer(

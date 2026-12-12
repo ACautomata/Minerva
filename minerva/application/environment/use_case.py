@@ -22,6 +22,7 @@ class ResolveEnvironment:
             self._current = Environment.from_toolchain(
                 lean_version=lean_version,
                 olean_directory=self._probe.olean_directory(),
+                modules=self._probe.modules(),
                 packages=packages,
             )
         return self._current

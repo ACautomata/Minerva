@@ -43,17 +43,27 @@ def response_for(script, source):
     return script.get("default", {"exit_code": 0, "diagnostics": []})
 
 
+def default_prefix():
+    """Create the standard-library module roots the fake toolchain provides."""
+    prefix = os.path.join(tempfile.gettempdir(), "minerva-fake-lean-prefix")
+    library = pathlib.Path(prefix) / "lib" / "lean"
+    library.mkdir(parents=True, exist_ok=True)
+    for module in ("Init", "Std", "Lean", "Lake", "LeanMain"):
+        (library / f"{module}.olean").touch()
+    (library / "Lean").mkdir(exist_ok=True)
+    (library / "Lake").mkdir(exist_ok=True)
+    return prefix
+
+
 def main(argv):
     script = load_script()
     if "--version" in argv:
         print(f"Lean (version {script.get('version', '4.36.0')}, fake-test-toolchain, Release)")
         return 0
     if "--print-prefix" in argv:
-        prefix = (
-            script.get("prefix")
-            or os.environ.get("MINERVA_FAKE_LEAN_PREFIX")
-            or os.path.join(tempfile.gettempdir(), "minerva-fake-lean-prefix")
-        )
+        prefix = script.get("prefix") or os.environ.get("MINERVA_FAKE_LEAN_PREFIX")
+        if prefix is None:
+            prefix = default_prefix()
         print(prefix)
         return 0
 

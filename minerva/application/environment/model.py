@@ -35,12 +35,14 @@ class Environment:
     lean_version: str
     packages: tuple[LeanPackage, ...]
     olean_directory: Path
+    modules: frozenset[str]
 
     @classmethod
     def from_toolchain(
         cls,
         lean_version: str,
         olean_directory: Path,
+        modules: frozenset[str],
         packages: tuple[LeanPackage, ...],
     ) -> "Environment":
         manifest = {
@@ -54,4 +56,5 @@ class Environment:
             lean_version=lean_version,
             packages=packages,
             olean_directory=olean_directory,
+            modules=modules,
         )
