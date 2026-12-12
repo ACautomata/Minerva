@@ -5,7 +5,6 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from hashlib import sha256
-from pathlib import Path
 from typing import Any
 
 from minerva.application.build.model import (
@@ -23,6 +22,7 @@ from minerva.application.build.repository import (
     BuildSandbox,
     BuildWorkspace,
     CompilerDriver,
+    WorkspaceOleans,
 )
 from minerva.application.cache.use_case import ModuleCache
 from minerva.application.environment.model import Environment, Limits
@@ -79,9 +79,12 @@ class CompileModules:
     are not compiled and record nothing: their imports cannot be satisfied.
     """
 
-    def __init__(self, compiler: CompilerDriver, cache: ModuleCache) -> None:
+    def __init__(
+        self, compiler: CompilerDriver, cache: ModuleCache, oleans: WorkspaceOleans
+    ) -> None:
         self._compiler = compiler
         self._cache = cache
+        self._oleans = oleans
 
     def compile(
         self,
@@ -109,7 +112,7 @@ class CompileModules:
             key = keys.key_for(module)
             cached = self._cache.find(environment, key, source)
             if cached is not None and all(dependency in built for dependency in dependencies):
-                self._materialise(workspace, source, cached.olean)
+                self._oleans.write(workspace, source, cached.olean)
                 diagnostics.extend(cached.diagnostics)
                 built.add(module)
                 continue
@@ -135,27 +138,12 @@ class CompileModules:
                 blocked.add(module)
                 continue
 
-            artifact = self._artifact(workspace, source)
+            artifact = self._oleans.read(workspace, source)
             if artifact is not None:
                 self._cache.store(environment, key, source, artifact, produced)
             built.add(module)
 
         return ModuleCompilation(tuple(diagnostics))
-
-    def _artifact(self, workspace: BuildWorkspace, source: SourceFile) -> bytes | None:
-        path = self._olean_path(workspace, source)
-        try:
-            return path.read_bytes()
-        except FileNotFoundError:
-            return None
-
-    def _materialise(self, workspace: BuildWorkspace, source: SourceFile, olean: bytes) -> None:
-        path = self._olean_path(workspace, source)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(olean)
-
-    def _olean_path(self, workspace: BuildWorkspace, source: SourceFile) -> Path:
-        return (workspace.root / source.path).with_suffix(".olean")
 
 
 class CompileSnapshot:

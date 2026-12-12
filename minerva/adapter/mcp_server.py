@@ -14,6 +14,7 @@ from minerva.adapter.environment_manifest import EnvironmentManifestFile
 from minerva.adapter.lean_compiler import LeanCompiler, LeanToolchain
 from minerva.adapter.olean_store import FileOleanStore
 from minerva.adapter.sandbox import SandboxFactory
+from minerva.adapter.workspace_olean import WorkspaceOleanFiles
 from minerva.application.build.model import BuildError
 from minerva.application.build.use_case import BuildLifecycle, CompileModules, CompileSnapshot
 from minerva.application.cache.use_case import ModuleCache
@@ -97,7 +98,9 @@ class MinervaServer:
         module_cache = ModuleCache(oleans)
         build = CompileSnapshot(
             sandbox=SandboxFactory.from_settings(settings),
-            modules=CompileModules(LeanCompiler(settings.lean_bin), module_cache),
+            modules=CompileModules(
+                LeanCompiler(settings.lean_bin), module_cache, WorkspaceOleanFiles()
+            ),
             limits=settings.limits,
             snapshot=SnapshotParser(settings.limits),
             planner=PlanBuild(),

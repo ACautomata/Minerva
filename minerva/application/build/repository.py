@@ -19,6 +19,19 @@ class BuildWorkspace(Protocol):
     policy: SandboxPolicy
 
 
+class WorkspaceOleans(Protocol):
+    """The module oleans a build reads from and writes into its workspace.
+
+    ``read`` answers ``None`` when the compiler produced nothing at the
+    module's import path; ``write`` places a cached olean where a downstream
+    module's ``import`` will find it.
+    """
+
+    def read(self, workspace: BuildWorkspace, source: SourceFile) -> bytes | None: ...
+
+    def write(self, workspace: BuildWorkspace, source: SourceFile, olean: bytes) -> None: ...
+
+
 class BuildSandbox(Protocol):
     capabilities: SandboxCapabilities
 
