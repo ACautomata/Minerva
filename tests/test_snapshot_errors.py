@@ -151,3 +151,35 @@ async def test_need_content_lists_every_missing_path_in_manifest_order(server, f
         "missing": ["Lib.lean", "Main.lean"],
     }
     assert fake_toolchain.calls() == []
+
+
+async def test_inline_manifest_above_the_default_file_limit_is_rejected(server, fake_toolchain):
+    fake_toolchain.write_script()
+    files = [{"path": f"File{index}.lean", "content": "def x := 1\n"} for index in range(2001)]
+
+    async with server.mcp_client() as session:
+        error = await call_error(session, snapshot(*files))
+
+    assert error["status"] == "error"
+    assert error["code"] == "too_many_files"
+    assert error["message"]
+    assert fake_toolchain.calls() == []
+
+
+async def test_inline_manifest_exceeding_the_source_byte_limit_is_rejected(
+    start_server, fake_toolchain, monkeypatch
+):
+    monkeypatch.setenv("MINERVA_MAX_SOURCE_BYTES", "64")
+    fake_toolchain.write_script()
+    server = start_server()
+
+    async with server.mcp_client() as session:
+        error = await call_error(
+            session,
+            snapshot({"path": "Main.lean", "content": "def x := 1\n" * 20}),
+        )
+
+    assert error["status"] == "error"
+    assert error["code"] == "input_too_large"
+    assert error["message"]
+    assert fake_toolchain.calls() == []

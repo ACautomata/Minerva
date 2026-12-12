@@ -6,6 +6,8 @@ from mcp.server import MCPServer
 from mcp.types import CallToolResult, TextContent
 from starlette.types import ASGIApp
 
+from minerva.adapter.archive import GzipBase64ArchiveReader
+from minerva.adapter.atomic_file import AtomicFileWriter
 from minerva.adapter.auth import BearerAuthMiddleware, MCPTransportMiddleware
 from minerva.adapter.build_record_store import FileBuildRecordStore
 from minerva.adapter.content_store import FileContentStore
@@ -13,7 +15,8 @@ from minerva.adapter.environment_manifest import EnvironmentManifestFile
 from minerva.adapter.lean_compiler import LeanCompiler, LeanToolchain
 from minerva.adapter.olean_store import FileOleanStore
 from minerva.adapter.sandbox import SandboxFactory
-from minerva.application.build.model import BuildError
+from minerva.adapter.workspace_olean import WorkspaceOleanFiles
+from minerva.application.build.repository import BuildService
 from minerva.application.build.use_case import BuildLifecycle, CompileModules, CompileSnapshot
 from minerva.application.cache.use_case import ModuleCache
 from minerva.application.environment.model import Limits
@@ -22,9 +25,8 @@ from minerva.application.environment.use_case import (
     ReclaimStaleEnvironments,
     ResolveEnvironment,
 )
+from minerva.application.error import DomainError
 from minerva.application.graph.use_case import PlanBuild
-from minerva.application.snapshot.archive import ArchiveDecoder
-from minerva.application.snapshot.model import SnapshotError
 from minerva.application.snapshot.use_case import SnapshotParser
 from minerva.config import Settings
 
@@ -35,7 +37,7 @@ class MinervaTools:
     def __init__(
         self,
         environment: EnvironmentRepository,
-        build: BuildLifecycle,
+        build: BuildService,
         limits: Limits,
     ) -> None:
         self._environment = environment
@@ -59,14 +61,14 @@ class MinervaTools:
     ) -> CallToolResult:
         try:
             payload = self._build.compile(snapshot, roots, wait_ms)
-        except (SnapshotError, BuildError) as error:
+        except DomainError as error:
             return self._tool_result(error.to_dict(), is_error=True)
         return self._tool_result(payload)
 
     def get_build(self, build_id: str) -> CallToolResult:
         try:
             payload = self._build.get(build_id)
-        except BuildError as error:
+        except DomainError as error:
             return self._tool_result(error.to_dict(), is_error=True)
         return self._tool_result(payload)
 
@@ -90,24 +92,31 @@ class MinervaServer:
         # Resolve eagerly: a host that does not match the declared manifest must
         # fail at startup, not on the first client's environment() call.
         current_environment = environment.current()
-        oleans = FileOleanStore(settings.cache_dir)
+        writer = AtomicFileWriter()
+        oleans = FileOleanStore(settings.cache_dir, writer)
         ReclaimStaleEnvironments(
             oleans, timedelta(days=settings.environment_retention_days)
         ).reclaim(current_environment.environment_id)
         module_cache = ModuleCache(oleans)
         build = CompileSnapshot(
             sandbox=SandboxFactory.from_settings(settings),
-            modules=CompileModules(LeanCompiler(settings.lean_bin), module_cache),
+            modules=CompileModules(
+                LeanCompiler(settings.lean_bin), module_cache, WorkspaceOleanFiles()
+            ),
             limits=settings.limits,
-            snapshot=SnapshotParser(),
+            snapshot=SnapshotParser(settings.limits),
             planner=PlanBuild(),
-            content=FileContentStore(settings.cache_dir),
-            archive=ArchiveDecoder(),
+            content=FileContentStore(settings.cache_dir, writer),
+            archive=GzipBase64ArchiveReader(settings.limits),
             max_concurrent_builds=settings.max_concurrent_builds,
         )
         tools = MinervaTools(
             environment,
-            BuildLifecycle(build, environment, FileBuildRecordStore(settings.cache_dir)),
+            BuildLifecycle(
+                build,
+                environment,
+                FileBuildRecordStore(settings.cache_dir, writer),
+            ),
             settings.limits,
         )
         self._mcp = MCPServer(

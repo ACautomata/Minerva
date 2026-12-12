@@ -289,3 +289,18 @@ async def test_unknown_build_id_is_build_not_found(server):
     assert is_error is True
     assert error["code"] == "build_not_found"
     assert cancelled == {"status": "not_found"}
+
+
+async def test_a_malformed_build_id_is_reported_as_not_found(server):
+    malformed = "not-a-build-id"
+
+    async with server.mcp_client() as session:
+        is_error, error = await call(server, session, "get_build", {"build_id": malformed})
+        cancelled = await server.call_tool(
+            session, "cancel_build", {"build_id": malformed}
+        )
+
+    assert is_error is True
+    assert error["code"] == "build_not_found"
+    assert error["status"] == "error"
+    assert cancelled == {"status": "not_found"}

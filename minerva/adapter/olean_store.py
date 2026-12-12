@@ -1,12 +1,11 @@
 import json
-import os
 import shutil
-import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-from minerva.application.build.model import Diagnostic
+from minerva.adapter.atomic_file import AtomicFileWriter
 from minerva.application.cache.model import CachedModule
+from minerva.application.diagnostics.model import Diagnostic
 
 SHA256_HEX_LENGTH = 64
 HEX_DIGITS = frozenset("0123456789abcdef")
@@ -16,14 +15,15 @@ class FileOleanStore:
     """Per-module oleans on the shared cache filesystem.
 
     Layout: ``<cache>/olean/<environment_id>/<key[:2]>/<key>.olean`` with the
-    module's diagnostics in ``<key>.json`` beside it. Both files are written to
-    a temporary name and renamed into place, so a concurrent reader never sees a
-    half-written artifact; a reader that finds only one of the two treats the
-    entry as absent and recompiles.
+    module's diagnostics in ``<key>.json`` beside it. Both files are written
+    atomically, so a concurrent reader never sees a half-written artifact; a
+    reader that finds only one of the two treats the entry as absent and
+    recompiles.
     """
 
-    def __init__(self, cache_dir: Path) -> None:
+    def __init__(self, cache_dir: Path, writer: AtomicFileWriter) -> None:
         self._root = cache_dir / "olean"
+        self._writer = writer
 
     def find(
         self,
@@ -64,27 +64,14 @@ class FileOleanStore:
         metadata_path = self._path(environment_id, key, ".json")
         if olean_path.exists() and metadata_path.exists():
             return
-        olean_path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "module": module,
             "path": source_path,
             "diagnostics": [diagnostic.to_dict() for diagnostic in diagnostics],
         }
         canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True)
-        self._write(olean_path, olean)
-        self._write(metadata_path, canonical.encode("utf-8"))
-
-    def _write(self, path: Path, payload: bytes) -> None:
-        descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
-        try:
-            with os.fdopen(descriptor, "wb") as handle:
-                handle.write(payload)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, path)
-        except BaseException:
-            Path(temporary).unlink(missing_ok=True)
-            raise
+        self._writer.write(olean_path, olean)
+        self._writer.write(metadata_path, canonical.encode("utf-8"))
 
     def _path(self, environment_id: str, key: str, suffix: str) -> Path:
         self._require_digest(environment_id)

@@ -5,35 +5,35 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from hashlib import sha256
-from pathlib import Path
 from typing import Any
 
 from minerva.application.build.model import (
     BuildCancellation,
     BuildCancelled,
-    BuildError,
     BuildRecord,
     BuildResult,
     BuildState,
-    Diagnostic,
-    DiagnosticBudget,
     ModuleCompilation,
 )
 from minerva.application.build.repository import (
+    BuildIdentitySource,
     BuildRecordStore,
     BuildSandbox,
     BuildWorkspace,
     CompilerDriver,
+    ModuleCompiler,
+    SnapshotCompiler,
+    WorkspaceOleans,
 )
-from minerva.application.cache.use_case import ModuleCache
+from minerva.application.cache.repository import ModuleArtifacts
+from minerva.application.diagnostics.model import Diagnostic, DiagnosticBudget
 from minerva.application.environment.model import Environment, Limits
 from minerva.application.environment.repository import EnvironmentRepository
+from minerva.application.error import DomainError
 from minerva.application.graph.model import BuildPlan
-from minerva.application.graph.use_case import PlanBuild
-from minerva.application.snapshot.archive import ArchiveDecoder
-from minerva.application.snapshot.model import MissingContent, Snapshot, SnapshotError, SourceFile
-from minerva.application.snapshot.repository import ContentStore
-from minerva.application.snapshot.use_case import SnapshotParser
+from minerva.application.graph.repository import BuildPlanner
+from minerva.application.snapshot.model import MissingContent, Snapshot, SourceFile
+from minerva.application.snapshot.repository import ArchiveReader, ContentStore, SnapshotReader
 
 
 class BuildSlots:
@@ -81,9 +81,12 @@ class CompileModules:
     are not compiled and record nothing: their imports cannot be satisfied.
     """
 
-    def __init__(self, compiler: CompilerDriver, cache: ModuleCache) -> None:
+    def __init__(
+        self, compiler: CompilerDriver, cache: ModuleArtifacts, oleans: WorkspaceOleans
+    ) -> None:
         self._compiler = compiler
         self._cache = cache
+        self._oleans = oleans
 
     def compile(
         self,
@@ -111,7 +114,7 @@ class CompileModules:
             key = keys.key_for(module)
             cached = self._cache.find(environment, key, source)
             if cached is not None and all(dependency in built for dependency in dependencies):
-                self._materialise(workspace, source, cached.olean)
+                self._oleans.write(workspace, source, cached.olean)
                 diagnostics.extend(cached.diagnostics)
                 built.add(module)
                 continue
@@ -137,27 +140,12 @@ class CompileModules:
                 blocked.add(module)
                 continue
 
-            artifact = self._artifact(workspace, source)
+            artifact = self._oleans.read(workspace, source)
             if artifact is not None:
                 self._cache.store(environment, key, source, artifact, produced)
             built.add(module)
 
         return ModuleCompilation(tuple(diagnostics))
-
-    def _artifact(self, workspace: BuildWorkspace, source: SourceFile) -> bytes | None:
-        path = self._olean_path(workspace, source)
-        try:
-            return path.read_bytes()
-        except FileNotFoundError:
-            return None
-
-    def _materialise(self, workspace: BuildWorkspace, source: SourceFile, olean: bytes) -> None:
-        path = self._olean_path(workspace, source)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(olean)
-
-    def _olean_path(self, workspace: BuildWorkspace, source: SourceFile) -> Path:
-        return (workspace.root / source.path).with_suffix(".olean")
 
 
 class CompileSnapshot:
@@ -176,12 +164,12 @@ class CompileSnapshot:
     def __init__(
         self,
         sandbox: BuildSandbox,
-        modules: CompileModules,
+        modules: ModuleCompiler,
         limits: Limits,
-        snapshot: SnapshotParser,
-        planner: PlanBuild,
+        snapshot: SnapshotReader,
+        planner: BuildPlanner,
         content: ContentStore,
-        archive: ArchiveDecoder,
+        archive: ArchiveReader,
         budget: DiagnosticBudget | None = None,
         max_concurrent_builds: int | None = None,
     ) -> None:
@@ -230,11 +218,11 @@ class CompileSnapshot:
         if not isinstance(arguments, Mapping) or "archive" not in arguments:
             return arguments
         if "files" in arguments:
-            raise SnapshotError(
+            raise DomainError(
                 "archive_invalid",
                 "snapshot must provide exactly one of files or archive",
             )
-        return {"files": self._archive.decode(arguments["archive"], self._limits)}
+        return {"files": self._archive.read(arguments["archive"])}
 
     def _compile(
         self,
@@ -294,7 +282,8 @@ class CompileSnapshot:
                 files.append(self._snapshot.with_content(source, content))
         if missing:
             return MissingContent(paths=tuple(missing))
-        return Snapshot(files=tuple(files), roots=snapshot.roots)
+        resolved = Snapshot(files=tuple(files), roots=snapshot.roots)
+        return self._snapshot.resolve(resolved)
 
 
 class BuildIdentity:
@@ -316,12 +305,12 @@ class BuildIdentity:
         return sha256(canonical.encode("utf-8")).hexdigest()
 
 
-class BuildJob:
+class BuildRun:
     """One build this replica is executing, or is queued to execute.
 
-    Concurrent requests for the same ``build_id`` share the job: they wait on
+    Concurrent requests for the same ``build_id`` share the run: they wait on
     ``finished`` for their own ``wait_ms`` and read the settled state. The
-    ``cancellation`` event is owned by the job so a cancel reaches the worker
+    ``cancellation`` event is owned by the run so a cancel reaches the worker
     whichever request submitted it.
     """
 
@@ -338,34 +327,34 @@ class BuildRegistry:
     """The builds this replica is running, keyed by build id.
 
     Registration is atomic under one lock, so concurrent submissions of the
-    same input resolve to the same job and only one worker is started. A
-    settled job is forgotten: later requests read the shared build record
+    same input resolve to the same run and only one worker is started. A
+    settled run is forgotten: later requests read the shared build record
     instead, which keeps the registry proportional to in-flight work.
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._jobs: dict[str, BuildJob] = {}
+        self._runs: dict[str, BuildRun] = {}
 
-    def join_or_start(self, build_id: str, start: Callable[[BuildJob], None]) -> BuildJob:
+    def join_or_start(self, build_id: str, start: Callable[[BuildRun], None]) -> BuildRun:
         with self._lock:
-            job = self._jobs.get(build_id)
-            if job is not None:
-                return job
-            job = BuildJob(build_id)
-            self._jobs[build_id] = job
+            run = self._runs.get(build_id)
+            if run is not None:
+                return run
+            run = BuildRun(build_id)
+            self._runs[build_id] = run
             # Starting under the registry lock makes the running record visible
-            # before any request that observed this job can return ``running``.
-            start(job)
-            return job
+            # before any request that observed this run can return ``running``.
+            start(run)
+            return run
 
-    def find(self, build_id: str) -> BuildJob | None:
+    def find(self, build_id: str) -> BuildRun | None:
         with self._lock:
-            return self._jobs.get(build_id)
+            return self._runs.get(build_id)
 
     def forget(self, build_id: str) -> None:
         with self._lock:
-            self._jobs.pop(build_id, None)
+            self._runs.pop(build_id, None)
 
 
 class BuildLifecycle:
@@ -392,10 +381,10 @@ class BuildLifecycle:
 
     def __init__(
         self,
-        compiler: CompileSnapshot,
+        compiler: SnapshotCompiler,
         environment: EnvironmentRepository,
         records: BuildRecordStore,
-        identity: BuildIdentity | None = None,
+        identity: BuildIdentitySource | None = None,
     ) -> None:
         self._compiler = compiler
         self._environment = environment
@@ -417,35 +406,35 @@ class BuildLifecycle:
         plan = self._compiler.plan(snapshot, environment)
         build_id = self._identity.identity(environment, snapshot)
 
-        def start(job: BuildJob) -> None:
-            self._start(job, plan, snapshot, environment)
+        def start(run: BuildRun) -> None:
+            self._start(run, plan, snapshot, environment)
 
-        job = self._builds.join_or_start(build_id, start)
-        if not job.finished.wait(max(0, wait_ms) / 1000):
+        run = self._builds.join_or_start(build_id, start)
+        if not run.finished.wait(max(0, wait_ms) / 1000):
             return {"status": "running", "build_id": build_id}
-        return self._settled(job)
+        return self._settled(run)
 
     def get(self, build_id: str) -> dict[str, Any]:
-        job = self._builds.find(build_id)
-        if job is not None and job.finished.is_set():
-            return self._settled(job)
+        run = self._builds.find(build_id)
+        if run is not None and run.finished.is_set():
+            return self._settled(run)
         record = self._records.load(build_id)
         if record is None:
-            raise BuildError("build_not_found", f"no build with id {build_id!r}")
+            raise DomainError("build_not_found", f"no build with id {build_id!r}")
         return self._record_payload(record)
 
     def cancel(self, build_id: str) -> dict[str, str]:
-        job = self._builds.find(build_id)
-        if job is not None and not job.finished.is_set():
-            job.cancellation.cancel()
+        run = self._builds.find(build_id)
+        if run is not None and not run.finished.is_set():
+            run.cancellation.cancel()
             self._cancel_record(build_id)
-            job.finished.wait(self.CANCEL_SETTLE_SECONDS)
+            run.finished.wait(self.CANCEL_SETTLE_SECONDS)
             return {"status": "cancelled"}
         record = self._records.load(build_id)
         if record is not None and record.state is BuildState.RUNNING:
             # A running record with no local worker belongs to another replica;
             # writing the cancelled record is the cross-process signal it
-            # observes before settling its own job.
+            # observes before settling its own run.
             self._records.save(BuildRecord(build_id, BuildState.CANCELLED))
             return {"status": "cancelled"}
         # Completed, already cancelled, or never existed: nothing to stop. A
@@ -455,7 +444,7 @@ class BuildLifecycle:
 
     def _start(
         self,
-        job: BuildJob,
+        run: BuildRun,
         plan: BuildPlan,
         snapshot: Snapshot,
         environment: Environment,
@@ -463,46 +452,46 @@ class BuildLifecycle:
         """Publish the running record and spawn the worker.
 
         Runs under the registry lock, so the record is on disk before any
-        request that could observe this job returns ``running``.
+        request that could observe this run returns ``running``.
         """
-        self._records.save(BuildRecord(job.build_id, BuildState.RUNNING))
+        self._records.save(BuildRecord(run.build_id, BuildState.RUNNING))
         threading.Thread(
             target=self._work,
-            args=(job, plan, snapshot, environment),
-            name=f"build-{job.build_id[:12]}",
+            args=(run, plan, snapshot, environment),
+            name=f"build-{run.build_id[:12]}",
             daemon=True,
         ).start()
 
     def _work(
         self,
-        job: BuildJob,
+        run: BuildRun,
         plan: BuildPlan,
         snapshot: Snapshot,
         environment: Environment,
     ) -> None:
         try:
             result = self._compiler.execute(
-                plan, snapshot, environment, job.build_id, job.cancellation
+                plan, snapshot, environment, run.build_id, run.cancellation
             )
         except BuildCancelled:
-            self._finish(job, BuildRecord(job.build_id, BuildState.CANCELLED))
+            self._finish(run, BuildRecord(run.build_id, BuildState.CANCELLED))
             return
-        except BaseException as error:  # the worker must always settle the job
-            self._finish(job, BuildRecord(job.build_id, BuildState.ERROR, error=repr(error)))
+        except BaseException as error:  # the worker must always settle the run
+            self._finish(run, BuildRecord(run.build_id, BuildState.ERROR, error=repr(error)))
             return
 
-        if job.cancellation.is_cancelled():
-            self._finish(job, BuildRecord(job.build_id, BuildState.CANCELLED))
+        if run.cancellation.is_cancelled():
+            self._finish(run, BuildRecord(run.build_id, BuildState.CANCELLED))
             return
-        current = self._records.load(job.build_id)
+        current = self._records.load(run.build_id)
         if current is not None and current.state is BuildState.CANCELLED:
             # A replica without a local worker cancelled this id while the
             # build was running. Its record wins over our result.
-            self._finish(job, current)
+            self._finish(run, current)
             return
         self._finish(
-            job,
-            BuildRecord(job.build_id, BuildState.DONE, result=result.to_dict()),
+            run,
+            BuildRecord(run.build_id, BuildState.DONE, result=result.to_dict()),
         )
 
     def _cancel_record(self, build_id: str) -> None:
@@ -511,31 +500,31 @@ class BuildLifecycle:
             return
         self._records.save(BuildRecord(build_id, BuildState.CANCELLED))
 
-    def _finish(self, job: BuildJob, record: BuildRecord) -> None:
+    def _finish(self, run: BuildRun, record: BuildRecord) -> None:
         self._records.save(record)
-        self._adopt(job, record)
-        self._builds.forget(job.build_id)
+        self._adopt(run, record)
+        self._builds.forget(run.build_id)
 
-    def _adopt(self, job: BuildJob, record: BuildRecord) -> None:
-        """Publish a settled record on the job. Never touches the registry lock:
+    def _adopt(self, run: BuildRun, record: BuildRecord) -> None:
+        """Publish a settled record on the run. Never touches the registry lock:
         ``_start`` calls it while that lock is held."""
-        job.state = record.state
-        job.result = record.result
-        job.error = record.error
-        job.finished.set()
+        run.state = record.state
+        run.result = record.result
+        run.error = record.error
+        run.finished.set()
 
-    def _settled(self, job: BuildJob) -> dict[str, Any]:
-        if job.state is BuildState.DONE and job.result is not None:
-            return job.result
-        if job.state is BuildState.CANCELLED:
-            raise BuildError("build_cancelled", f"build {job.build_id!r} was cancelled")
-        raise BuildError("internal", job.error or "the build failed internally")
+    def _settled(self, run: BuildRun) -> dict[str, Any]:
+        if run.state is BuildState.DONE and run.result is not None:
+            return run.result
+        if run.state is BuildState.CANCELLED:
+            raise DomainError("build_cancelled", f"build {run.build_id!r} was cancelled")
+        raise DomainError("internal", run.error or "the build failed internally")
 
     def _record_payload(self, record: BuildRecord) -> dict[str, Any]:
         if record.state is BuildState.DONE and record.result is not None:
             return record.result
         if record.state is BuildState.CANCELLED:
-            raise BuildError("build_cancelled", f"build {record.build_id!r} was cancelled")
+            raise DomainError("build_cancelled", f"build {record.build_id!r} was cancelled")
         if record.state is BuildState.ERROR:
-            raise BuildError("internal", record.error or "the build failed internally")
+            raise DomainError("internal", record.error or "the build failed internally")
         return {"status": "running", "build_id": record.build_id}

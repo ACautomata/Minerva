@@ -76,7 +76,7 @@ class ReclaimStaleEnvironments:
     retention period, so an upgrade leaves the old environment's cache intact
     for a grace window and then frees the space.
 
-    The served environment is never reclaimed, and running the job repeatedly
+    The served environment is never reclaimed, and running the reclamation repeatedly
     is a no-op once stale trees are gone.
     """
 

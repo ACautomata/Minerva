@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 
+from minerva.adapter.cgroup import CgroupV2
 from minerva.application.build.model import SandboxCapabilities, SandboxPolicy
 from minerva.application.build.repository import BuildSandbox, BuildWorkspace
 from minerva.application.environment.model import Limits
@@ -58,8 +59,8 @@ class TemporarySourceTree:
         if self._root is not None:
             shutil.rmtree(self._root, ignore_errors=True)
 
-    def hand_to(self, uid: int, gid: int) -> None:
-        """Give the tree to the unprivileged user that will run the compiler."""
+    def hand_ownership_to(self, uid: int, gid: int) -> None:
+        """Hand the tree's ownership to the unprivileged user that runs the compiler."""
         try:
             os.chown(self.root, uid, gid)
             for path in self.root.rglob("*"):
@@ -76,8 +77,14 @@ class PortableSandbox:
     the build fails or is killed; every compiler runs in its own process group
     and that whole group is SIGKILLed at the wall-clock deadline; ``RLIMIT_CPU``
     is enforced and ``RLIMIT_AS`` is applied where the platform supports it
-    (macOS rejects it with EINVAL). It does **not** isolate the network and
-    cannot drop root: use the Linux backend for those.
+    (macOS rejects it with EINVAL).
+
+    It does **not** isolate the network (``network_isolation=False``), cannot
+    drop root (``unprivileged_uid=False`` when the server runs as root), leaves
+    the rest of the filesystem readable and writable by the compiler
+    (``read_only_environment=False``), and applies no cgroup limits
+    (``cgroup_limits=False``). Those four flags are what
+    :class:`SandboxCapabilities` reports.
     """
 
     capabilities = SandboxCapabilities(network_isolation=False, unprivileged_uid=False)
@@ -100,24 +107,30 @@ class PortableSandbox:
 
 
 class LinuxSandbox:
-    """Linux backend: network namespace, optional uid drop, rlimits.
+    """Linux backend: network namespace, optional uid drop, cgroups, rlimits.
 
-    Selection prefers bubblewrap, then util-linux ``unshare``:
+    Selection prefers bubblewrap, then util-linux ``unshare``. What each
+    selected mode guarantees, and what it does not:
 
-    * ``bwrap --unshare-net`` gives an empty network namespace, a read-only
-      view of the host, and a writable bind of the build directory. When the
-      server runs as root the same invocation unshares a user namespace and
-      runs as the ``nobody`` uid/gid.
-    * ``unshare --net`` gives network isolation only. When the server runs as
-      root it is combined with ``setpriv`` so the compiler still runs as
-      ``nobody``; without ``setpriv`` this backend falls back to a plain
-      process with dropped privileges and **no** network isolation, which is
-      reported through :class:`SandboxCapabilities` so tests and operators can
-      see the weaker guarantee.
-    * Without either tool the compiler still runs in its own process group,
-      with rlimits and (when root) as ``nobody``.
+    * ``bwrap --unshare-net --ro-bind / /``: an empty network namespace, a
+      read-only view of everything except the workspace, which is bound
+      writable; when the server runs as root the same invocation unshares a
+      user namespace and runs as ``nobody``.
+      ``SandboxCapabilities(network_isolation=True, unprivileged_uid=True,
+      read_only_environment=True, cgroup_limits=<probed>)``.
+    * ``unshare --net`` (plus ``setpriv`` as ``nobody`` when root): network
+      isolation and a non-root compiler, but the host filesystem stays
+      readable and writable because no mount namespace is created.
+      ``read_only_environment=False``.
+    * No bwrap and no unshare: the compiler still runs in its own process
+      group with rlimits and (when root) as ``nobody``, but with **no** network
+      isolation and no read-only view.
 
     Every mode applies ``RLIMIT_AS`` and ``RLIMIT_CPU`` in ``preexec_fn``.
+    When a writable cgroup v2 hierarchy is available (see :class:`CgroupV2`),
+    each build also gets a per-build cgroup with ``cpu.max``, ``memory.max``
+    and ``pids.max``; the compiler joins it before ``exec``. Without that
+    hierarchy the cgroup capability is false and rlimits alone remain.
     """
 
     def __init__(
@@ -127,12 +140,14 @@ class LinuxSandbox:
         owner: tuple[int, int] | None,
         run_as: tuple[int, int] | None,
         binds_workspace: bool,
+        cgroups: CgroupV2 | None,
     ) -> None:
         self.capabilities = capabilities
         self._launcher = launcher
         self._owner = owner
         self._run_as = run_as
         self._binds_workspace = binds_workspace
+        self._cgroups = cgroups
 
     @classmethod
     def detect(cls) -> "LinuxSandbox | None":
@@ -140,6 +155,8 @@ class LinuxSandbox:
             return None
         euid = os.geteuid()
         nobody = cls._nobody_identity() if euid == 0 else None
+        cgroups = CgroupV2.detect()
+        cgroup_limits = cgroups is not None
 
         bwrap = shutil.which("bwrap")
         if bwrap and cls._probe(
@@ -147,11 +164,17 @@ class LinuxSandbox:
         ):
             if euid != 0:
                 return cls(
-                    SandboxCapabilities(True, True),
+                    SandboxCapabilities(
+                        network_isolation=True,
+                        unprivileged_uid=True,
+                        read_only_environment=True,
+                        cgroup_limits=cgroup_limits,
+                    ),
                     (bwrap, "--unshare-net", "--die-with-parent", "--ro-bind", "/", "/"),
                     None,
                     None,
                     True,
+                    cgroups,
                 )
             if nobody and cls._probe(
                 [
@@ -170,7 +193,12 @@ class LinuxSandbox:
                 ]
             ):
                 return cls(
-                    SandboxCapabilities(True, True),
+                    SandboxCapabilities(
+                        network_isolation=True,
+                        unprivileged_uid=True,
+                        read_only_environment=True,
+                        cgroup_limits=cgroup_limits,
+                    ),
                     (
                         bwrap,
                         "--unshare-net",
@@ -187,17 +215,23 @@ class LinuxSandbox:
                     nobody,
                     None,
                     True,
+                    cgroups,
                 )
 
         unshare = shutil.which("unshare")
         if unshare and cls._probe([unshare, "--net", "--", "/bin/true"]):
             if euid != 0:
                 return cls(
-                    SandboxCapabilities(True, True),
+                    SandboxCapabilities(
+                        network_isolation=True,
+                        unprivileged_uid=True,
+                        cgroup_limits=cgroup_limits,
+                    ),
                     (unshare, "--net", "--"),
                     None,
                     None,
                     False,
+                    cgroups,
                 )
             setpriv = shutil.which("setpriv")
             if nobody and setpriv and cls._probe(
@@ -214,7 +248,11 @@ class LinuxSandbox:
                 ]
             ):
                 return cls(
-                    SandboxCapabilities(True, True),
+                    SandboxCapabilities(
+                        network_isolation=True,
+                        unprivileged_uid=True,
+                        cgroup_limits=cgroup_limits,
+                    ),
                     (
                         unshare,
                         "--net",
@@ -228,14 +266,20 @@ class LinuxSandbox:
                     nobody,
                     None,
                     False,
+                    cgroups,
                 )
 
         return cls(
-            SandboxCapabilities(False, euid != 0 or nobody is not None),
+            SandboxCapabilities(
+                network_isolation=False,
+                unprivileged_uid=euid != 0 or nobody is not None,
+                cgroup_limits=cgroup_limits,
+            ),
             (),
             nobody,
             nobody,
             False,
+            cgroups,
         )
 
     def create(
@@ -249,7 +293,7 @@ class LinuxSandbox:
     def _workspace(self, files: Sequence[SourceFile], limits: Limits):
         with TemporarySourceTree(files) as tree:
             if self._owner is not None:
-                tree.hand_to(*self._owner)
+                tree.hand_ownership_to(*self._owner)
             launcher = self._launcher
             if self._binds_workspace:
                 launcher = launcher + (
@@ -260,14 +304,24 @@ class LinuxSandbox:
                     str(tree.root),
                     "--",
                 )
-            policy = SandboxPolicy(
-                max_memory_bytes=limits.max_build_memory_bytes,
-                max_cpu_seconds=limits.max_build_seconds,
-                run_as_uid=self._run_as[0] if self._run_as else None,
-                run_as_gid=self._run_as[1] if self._run_as else None,
-                launcher=launcher,
-            )
-            yield SandboxWorkspace(tree.root, policy)
+            with self._cgroup(limits) as cgroup_path:
+                policy = SandboxPolicy(
+                    max_memory_bytes=limits.max_build_memory_bytes,
+                    max_cpu_seconds=limits.max_build_seconds,
+                    run_as_uid=self._run_as[0] if self._run_as else None,
+                    run_as_gid=self._run_as[1] if self._run_as else None,
+                    launcher=launcher,
+                    cgroup_path=cgroup_path,
+                )
+                yield SandboxWorkspace(tree.root, policy)
+
+    @contextmanager
+    def _cgroup(self, limits: Limits):
+        if self._cgroups is None:
+            yield None
+            return
+        with self._cgroups.create(limits) as group:
+            yield group
 
     @classmethod
     def _nobody_identity(cls) -> tuple[int, int] | None:

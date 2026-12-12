@@ -1,5 +1,6 @@
 import asyncio
 import os
+import socket
 import time
 from pathlib import Path
 
@@ -215,8 +216,6 @@ async def test_many_diagnostics_are_truncated_with_an_exact_dropped_count(
 async def test_build_processes_cannot_reach_the_network(
     start_server, fake_toolchain
 ):
-    import socket
-
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.bind(("127.0.0.1", 0))
     listener.listen(1)
@@ -253,3 +252,26 @@ async def test_build_processes_run_without_root_privileges(server, fake_toolchai
 
     assert result["ok"] is True
     assert fake_toolchain.calls()[0]["uid"] != 0
+
+
+@pytest.mark.skipif(
+    not CAPABILITIES.cgroup_limits,
+    reason="the active sandbox backend has no writable cgroup v2 hierarchy on this host",
+)
+async def test_build_processes_run_inside_a_cgroup_with_the_advertised_limits(
+    start_server, fake_toolchain, monkeypatch
+):
+    monkeypatch.setenv("MINERVA_MAX_BUILD_MEMORY_BYTES", "268435456")
+    fake_toolchain.write_script()
+    server = start_server()
+
+    async with server.mcp_client() as session:
+        result = await server.call_tool(session, "compile", compile_snapshot())
+
+    assert result["ok"] is True
+    cgroup = fake_toolchain.calls()[0]["cgroup"]
+    assert cgroup is not None, "the compiler must run inside the per-build cgroup"
+    assert "minerva" in cgroup["path"]
+    assert cgroup["memory.max"] == "268435456"
+    assert cgroup["cpu.max"] == "100000 100000"
+    assert cgroup["pids.max"] == "512"

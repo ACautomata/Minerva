@@ -169,3 +169,71 @@ async def test_tool_surface_exposes_no_content_reading_tool(server):
         "get_build",
         "cancel_build",
     }
+
+
+async def test_digest_only_round_trip_keeps_the_inferred_build_id(server, fake_toolchain):
+    """Inline paths+hashes and sha-only-after-upload must name the same build.
+
+    Roots are inferred from imports, and a digest-only entry carries no imports
+    until its bytes are fetched. If roots were inferred before that fetch, the
+    sha-only submission would treat every module as a root and derive a
+    different ``build_id`` for identical inputs.
+    """
+    fake_toolchain.write_script()
+    util = "import Std\n\ndef util : Nat := 1\n"
+    lib = "import Util\n\ndef lib : Nat := util\n"
+    main = "import Lib\n\ndef main : Nat := lib\n"
+    files = [
+        {"path": "Main.lean", "content": main},
+        {"path": "Lib.lean", "content": lib},
+        {"path": "Util.lean", "content": util},
+    ]
+    digest_only = [
+        {"path": entry["path"], "sha256": digest(entry["content"])} for entry in files
+    ]
+
+    async with server.mcp_client() as session:
+        inline = await server.call_tool(session, "compile", snapshot(*files))
+        uploaded = await server.call_tool(session, "compile", snapshot(*digest_only))
+
+    assert inline["status"] == "done"
+    assert uploaded["status"] == "done"
+    assert uploaded["build_id"] == inline["build_id"]
+    assert uploaded["diagnostics"] == inline["diagnostics"]
+
+
+async def test_chunked_uploads_cannot_exceed_the_source_limit_in_total(
+    start_server, fake_toolchain, monkeypatch
+):
+    """Each round fits the limit; the resolved snapshot is what must fit."""
+    monkeypatch.setenv("MINERVA_MAX_SOURCE_BYTES", "64")
+    fake_toolchain.write_script()
+    server = start_server()
+    first = "a" * 40
+    second = "b" * 40
+
+    def round_with(content_path, content):
+        files = [
+            {"path": "Lib.lean", "sha256": digest(first)},
+            {"path": "Main.lean", "sha256": digest(second)},
+        ]
+        for entry in files:
+            if entry["path"] == content_path:
+                entry["content"] = content
+        return {"snapshot": {"files": files}}
+
+    async with server.mcp_client() as session:
+        first_round = await server.call_tool(
+            session, "compile", round_with("Lib.lean", first)
+        )
+        assert first_round == {"status": "need_content", "missing": ["Main.lean"]}
+
+        result = await session.call_tool(
+            "compile", round_with("Main.lean", second)
+        )
+
+    assert result.is_error
+    error = json.loads(result.content[0].text)
+    assert error["status"] == "error"
+    assert error["code"] == "input_too_large"
+    assert fake_toolchain.calls() == []

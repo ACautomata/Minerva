@@ -6,14 +6,14 @@ from collections.abc import Mapping
 from typing import Any
 
 from minerva.application.environment.model import Limits
-from minerva.application.snapshot.model import SnapshotError
+from minerva.application.error import DomainError
 
 ARCHIVE_ENCODING = "gzip+base64"
 GZIP_WINDOW = zlib.MAX_WBITS | 16
 COMPRESSED_CHUNK_BYTES = 4096
 
 
-class ArchiveDecoder:
+class GzipBase64ArchiveReader:
     """Decode a ``gzip+base64`` snapshot archive into its manifest array.
 
     The decoded value is exactly the ``files`` array an inline submission would
@@ -32,77 +32,82 @@ class ArchiveDecoder:
     ``max_source_bytes``.
     """
 
-    def decode(self, archive: Any, limits: Limits) -> list[Any]:
-        compressed = self._compressed(archive)
-        raw = self._inflate(compressed, limits)
-        return self._manifest(raw, limits)
+    def __init__(self, limits: Limits) -> None:
+        self._limits = limits
 
-    def _compressed(self, archive: Any) -> bytes:
+    def read(self, archive: object) -> list[object]:
+        compressed = self._compressed(archive)
+        raw = self._inflate(compressed)
+        return self._manifest(raw)
+
+    def _compressed(self, archive: object) -> bytes:
         if not isinstance(archive, Mapping):
-            raise SnapshotError("archive_invalid", "archive must be an object")
+            raise DomainError("archive_invalid", "archive must be an object")
         if archive.get("encoding") != ARCHIVE_ENCODING:
-            raise SnapshotError(
+            raise DomainError(
                 "archive_invalid",
                 f"archive encoding must be {ARCHIVE_ENCODING!r}",
             )
         data = archive.get("data")
         if not isinstance(data, str):
-            raise SnapshotError("archive_invalid", "archive data must be a base64 string")
+            raise DomainError("archive_invalid", "archive data must be a base64 string")
         try:
             return base64.b64decode(data, validate=True)
         except (binascii.Error, ValueError) as error:
-            raise SnapshotError("archive_invalid", "archive data is not valid base64") from error
+            raise DomainError("archive_invalid", "archive data is not valid base64") from error
 
-    def _inflate(self, compressed: bytes, limits: Limits) -> bytes:
+    def _inflate(self, compressed: bytes) -> bytes:
         inflater = zlib.decompressobj(GZIP_WINDOW)
         raw = bytearray()
         consumed = 0
         try:
             for position in range(0, len(compressed), COMPRESSED_CHUNK_BYTES):
                 chunk = compressed[position : position + COMPRESSED_CHUNK_BYTES]
-                output = inflater.decompress(chunk, limits.max_source_bytes - len(raw) + 1)
+                output = inflater.decompress(
+                    chunk, self._limits.max_source_bytes - len(raw) + 1
+                )
                 raw += output
                 consumed += len(chunk) - len(inflater.unconsumed_tail)
-                self._enforce_limits(raw, consumed, inflater, limits)
+                self._enforce_limits(raw, consumed, inflater)
             raw += inflater.flush()
         except zlib.error as error:
-            raise SnapshotError("archive_invalid", "archive data is not valid gzip") from error
-        self._enforce_limits(raw, consumed, inflater, limits)
+            raise DomainError("archive_invalid", "archive data is not valid gzip") from error
+        self._enforce_limits(raw, consumed, inflater)
         if not inflater.eof or inflater.unused_data:
-            raise SnapshotError("archive_invalid", "archive is not a complete gzip stream")
+            raise DomainError("archive_invalid", "archive is not a complete gzip stream")
         return bytes(raw)
 
     def _enforce_limits(
-        self, raw: bytearray, consumed: int, inflater: Any, limits: Limits
+        self, raw: bytearray, consumed: int, inflater: Any
     ) -> None:
-        if len(raw) > limits.max_source_bytes:
-            raise SnapshotError(
+        if len(raw) > self._limits.max_source_bytes:
+            raise DomainError(
                 "input_too_large",
-                f"archive expands beyond {limits.max_source_bytes} bytes",
+                f"archive expands beyond {self._limits.max_source_bytes} bytes",
             )
         if inflater.unconsumed_tail:
-            raise SnapshotError(
+            raise DomainError(
                 "input_too_large",
-                f"archive expands beyond {limits.max_source_bytes} bytes",
+                f"archive expands beyond {self._limits.max_source_bytes} bytes",
             )
-        if consumed and len(raw) > consumed * limits.max_compression_ratio:
-            raise SnapshotError(
+        if consumed and len(raw) > consumed * self._limits.max_compression_ratio:
+            raise DomainError(
                 "input_too_large",
                 f"archive exceeds the compression ratio limit of "
-                f"{limits.max_compression_ratio}:1",
+                f"{self._limits.max_compression_ratio}:1",
             )
 
-    def _manifest(self, raw: bytes, limits: Limits) -> list[Any]:
+    def _manifest(self, raw: bytes) -> list[object]:
         try:
             manifest = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
-            raise SnapshotError("archive_invalid", "archive payload is not valid JSON") from error
+            raise DomainError("archive_invalid", "archive payload is not valid JSON") from error
         if not isinstance(manifest, list):
-            raise SnapshotError("archive_invalid", "archive payload must be a JSON array")
-        if len(manifest) > limits.max_files:
-            raise SnapshotError(
+            raise DomainError("archive_invalid", "archive payload must be a JSON array")
+        if len(manifest) > self._limits.max_files:
+            raise DomainError(
                 "too_many_files",
                 f"archive holds {len(manifest)} files, more than the limit of "
-                f"{limits.max_files}",
+                f"{self._limits.max_files}",
             )
         return manifest

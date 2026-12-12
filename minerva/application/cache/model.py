@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from minerva.application.build.model import Diagnostic
+from minerva.application.diagnostics.model import Diagnostic
 
 
 @dataclass(frozen=True)

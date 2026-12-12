@@ -262,3 +262,76 @@ async def test_independent_roots_are_ordered_lexicographically(server, fake_tool
 
     assert result["status"] == "done"
     assert [call["file"] for call in fake_toolchain.calls()] == ["A.lean", "B.lean"]
+
+
+async def test_one_import_line_may_name_several_modules(server, fake_toolchain):
+    fake_toolchain.write_script()
+    main = "import Lib Util\n\ndef main : Nat := Lib.lib + Util.util\n"
+    lib = "import Std\n\ndef lib : Nat := 1\n"
+    util = "import Std\n\ndef util : Nat := 2\n"
+    files = (
+        {"path": "Main.lean", "content": main},
+        {"path": "Lib.lean", "content": lib},
+        {"path": "Util.lean", "content": util},
+    )
+
+    async with server.mcp_client() as session:
+        inferred = await server.call_tool(session, "compile", snapshot(*files))
+        explicit = await server.call_tool(session, "compile", snapshot(*files, roots=["Main"]))
+
+    assert inferred["status"] == "done"
+    assert inferred["ok"] is True
+    assert inferred["build_id"] == explicit["build_id"]
+    assert [call["file"] for call in fake_toolchain.calls()] == [
+        "Lib.lean",
+        "Util.lean",
+        "Main.lean",
+    ]
+
+
+async def test_import_with_a_trailing_comment_is_still_an_import(server, fake_toolchain):
+    fake_toolchain.write_script()
+    main = "import Lib -- the helper module\n\ndef main : Nat := Lib.lib\n"
+    lib = "import Std\n\ndef lib : Nat := 1\n"
+    files = (
+        {"path": "Main.lean", "content": main},
+        {"path": "Lib.lean", "content": lib},
+    )
+
+    async with server.mcp_client() as session:
+        inferred = await server.call_tool(session, "compile", snapshot(*files))
+        explicit = await server.call_tool(session, "compile", snapshot(*files, roots=["Main"]))
+
+    assert inferred["status"] == "done"
+    assert inferred["build_id"] == explicit["build_id"]
+    assert [call["file"] for call in fake_toolchain.calls()] == ["Lib.lean", "Main.lean"]
+
+
+async def test_every_module_on_an_import_line_is_checked(server, fake_toolchain):
+    fake_toolchain.write_script()
+    source = "import Std Ghost\n\ndef main : Nat := 1\n"
+
+    async with server.mcp_client() as session:
+        error = await call_error(
+            session,
+            server,
+            snapshot({"path": "Main.lean", "content": source}),
+        )
+
+    assert error["code"] == "import_not_found"
+    assert fake_toolchain.calls() == []
+
+
+async def test_an_import_before_a_comment_is_checked(server, fake_toolchain):
+    fake_toolchain.write_script()
+    source = "import Ghost -- not provided\n\ndef main : Nat := 1\n"
+
+    async with server.mcp_client() as session:
+        error = await call_error(
+            session,
+            server,
+            snapshot({"path": "Main.lean", "content": source}),
+        )
+
+    assert error["code"] == "import_not_found"
+    assert fake_toolchain.calls() == []
