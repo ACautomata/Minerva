@@ -2,7 +2,7 @@ import json
 from typing import Any
 
 from mcp.server import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp_types import CallToolResult, TextContent
 from starlette.types import ASGIApp
 
 from minerva.adapter.auth import BearerAuthMiddleware, MCPTransportMiddleware
@@ -41,14 +41,18 @@ class MinervaTools:
         snapshot: dict[str, Any],
         roots: list[str] | None = None,
         wait_ms: int = 3000,
-    ) -> dict[str, Any]:
+    ) -> CallToolResult:
         try:
             result = self._build.execute(snapshot, roots)
         except SnapshotError as error:
-            raise ToolError(
-                json.dumps(error.to_dict(), ensure_ascii=False, separators=(",", ":"))
-            ) from None
-        return result.to_dict()
+            return self._tool_result(error.to_dict(), is_error=True)
+        return self._tool_result(result.to_dict())
+
+    def _tool_result(self, payload: dict[str, Any], is_error: bool = False) -> CallToolResult:
+        # The SDK prefixes messages it wraps as ToolError (``Error executing tool
+        # compile: ...``), which would break the JSON error contract clients parse.
+        text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        return CallToolResult(content=[TextContent(type="text", text=text)], is_error=is_error)
 
 
 class MinervaServer:
