@@ -1,6 +1,4 @@
-from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from hashlib import sha256
 from typing import Any
 
 
@@ -12,35 +10,40 @@ class SnapshotError(Exception):
         self.code = code
         self.message = message
 
+    def to_dict(self) -> dict[str, str]:
+        return {"status": "error", "code": self.code, "message": self.message}
+
 
 @dataclass(frozen=True)
 class SourceFile:
-    path: str
-    content: str
+    """One manifest entry, normalized into a Lean module.
 
-    def digest(self) -> str:
-        return sha256(self.content.encode("utf-8")).hexdigest()
+    ``content`` is ``None`` for a manifest entry that only carried a digest:
+    its bytes must be fetched from the shared content store before the file can
+    be compiled or its imports analysed.
+    """
+
+    path: str
+    module: str
+    content: str | None
+    digest: str
+    imports: tuple[str, ...] = ()
+
+    def is_content_less(self) -> bool:
+        return self.content is None
 
 
 @dataclass(frozen=True)
 class Snapshot:
     files: tuple[SourceFile, ...]
-    roots: tuple[str, ...] = ()
+    roots: tuple[str, ...]
 
-    @classmethod
-    def from_arguments(cls, snapshot: Mapping[str, Any], roots: Sequence[str] | None) -> "Snapshot":
-        entries = snapshot.get("files")
-        if not isinstance(entries, Sequence) or isinstance(entries, (str, bytes)):
-            raise SnapshotError("missing_digest", "snapshot must provide a files list")
-        files: list[SourceFile] = []
-        for entry in entries:
-            if not isinstance(entry, Mapping):
-                raise SnapshotError("missing_digest", "each snapshot file must be an object")
-            path = entry.get("path")
-            content = entry.get("content")
-            if not isinstance(path, str) or not path:
-                raise SnapshotError("path_invalid", "each snapshot file needs a non-empty path")
-            if not isinstance(content, str):
-                raise SnapshotError("missing_digest", f"file {path!r} needs inline content")
-            files.append(SourceFile(path=path, content=content))
-        return cls(files=tuple(files), roots=tuple(roots or ()))
+
+@dataclass(frozen=True)
+class MissingContent:
+    """The ``need_content`` answer: manifest entries whose bytes are not known yet."""
+
+    paths: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"status": "need_content", "missing": list(self.paths)}

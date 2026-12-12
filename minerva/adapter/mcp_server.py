@@ -1,16 +1,21 @@
+import json
 from typing import Any
 
 from mcp.server import MCPServer
+from mcp.types import CallToolResult, TextContent
 from starlette.types import ASGIApp
 
 from minerva.adapter.auth import BearerAuthMiddleware, MCPTransportMiddleware
+from minerva.adapter.content_store import EmptyContentStore
 from minerva.adapter.lean_compiler import LeanCompiler, LeanToolchain
 from minerva.adapter.sandbox import SandboxFactory
 from minerva.application.build.use_case import CompileSnapshot
 from minerva.application.environment.model import Limits
 from minerva.application.environment.repository import EnvironmentRepository
 from minerva.application.environment.use_case import ResolveEnvironment
-from minerva.application.snapshot.model import Snapshot
+from minerva.application.graph.use_case import PlanBuild
+from minerva.application.snapshot.model import SnapshotError
+from minerva.application.snapshot.use_case import SnapshotParser
 from minerva.config import Settings
 
 
@@ -36,9 +41,18 @@ class MinervaTools:
         snapshot: dict[str, Any],
         roots: list[str] | None = None,
         wait_ms: int = 3000,
-    ) -> dict[str, Any]:
-        parsed = Snapshot.from_arguments(snapshot, roots)
-        return self._build.execute(parsed).to_dict()
+    ) -> CallToolResult:
+        try:
+            result = self._build.execute(snapshot, roots)
+        except SnapshotError as error:
+            return self._tool_result(error.to_dict(), is_error=True)
+        return self._tool_result(result.to_dict())
+
+    def _tool_result(self, payload: dict[str, Any], is_error: bool = False) -> CallToolResult:
+        # The SDK prefixes messages it wraps as ToolError (``Error executing tool
+        # compile: ...``), which would break the JSON error contract clients parse.
+        text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        return CallToolResult(content=[TextContent(type="text", text=text)], is_error=is_error)
 
 
 class MinervaServer:
@@ -50,6 +64,9 @@ class MinervaServer:
             sandbox=SandboxFactory.from_settings(settings),
             compiler=LeanCompiler(settings.lean_bin),
             limits=settings.limits,
+            snapshot=SnapshotParser(),
+            planner=PlanBuild(),
+            content=EmptyContentStore(),
             max_concurrent_builds=settings.max_concurrent_builds,
         )
         tools = MinervaTools(environment, build, settings.limits)

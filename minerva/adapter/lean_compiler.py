@@ -39,6 +39,23 @@ class LeanToolchain:
         )
         return Path(completed.stdout.strip()) / "lib" / "lean"
 
+    def modules(self) -> frozenset[str]:
+        """Module roots the fixed environment provides.
+
+        A top-level ``X.olean`` makes ``X`` importable, and a first-level
+        directory ``X/`` makes every ``X.*`` module importable.
+        """
+        directory = self.olean_directory()
+        if not directory.is_dir():
+            return frozenset()
+        names: set[str] = set()
+        for entry in directory.iterdir():
+            if entry.is_dir():
+                names.add(entry.name)
+            elif entry.suffix == ".olean":
+                names.add(entry.stem)
+        return frozenset(names)
+
 
 class LeanCompiler:
     """Drive ``lean --json`` per source file in a prepared workspace.

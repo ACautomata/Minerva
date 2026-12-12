@@ -2,15 +2,19 @@ import json
 import os
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from hashlib import sha256
+from typing import Any
 
 from minerva.application.build.model import BuildResult, Diagnostic, DiagnosticBudget
 from minerva.application.build.repository import BuildSandbox, CompilerDriver
 from minerva.application.environment.model import Environment, Limits
 from minerva.application.environment.repository import EnvironmentRepository
-from minerva.application.snapshot.model import Snapshot
+from minerva.application.graph.use_case import PlanBuild
+from minerva.application.snapshot.model import MissingContent, Snapshot, SourceFile
+from minerva.application.snapshot.repository import ContentLookup
+from minerva.application.snapshot.use_case import SnapshotParser
 
 
 class BuildSlots:
@@ -34,7 +38,7 @@ class BuildSlots:
 
 
 class CompileSnapshot:
-    """Compile every file in a snapshot in a fresh sandbox and shape the result.
+    """Compile the modules reachable from a snapshot's roots in a fresh sandbox.
 
     A build gets one wall-clock deadline for all of its files. Each compiler run
     receives the remaining budget; when it expires the driver kills the whole
@@ -47,6 +51,9 @@ class CompileSnapshot:
         sandbox: BuildSandbox,
         compiler: CompilerDriver,
         limits: Limits,
+        snapshot: SnapshotParser,
+        planner: PlanBuild,
+        content: ContentLookup,
         budget: DiagnosticBudget | None = None,
         max_concurrent_builds: int | None = None,
     ) -> None:
@@ -54,20 +61,33 @@ class CompileSnapshot:
         self._sandbox = sandbox
         self._compiler = compiler
         self._limits = limits
+        self._snapshot = snapshot
+        self._planner = planner
+        self._content = content
         self._budget = budget or DiagnosticBudget()
         self._slots = BuildSlots(max_concurrent_builds)
 
-    def execute(self, snapshot: Snapshot) -> BuildResult:
+    def execute(
+        self,
+        arguments: Mapping[str, Any],
+        roots: Sequence[str] | None,
+    ) -> BuildResult | MissingContent:
+        snapshot = self._snapshot.parse(arguments, roots)
+        resolved = self._resolve_content(snapshot)
+        if isinstance(resolved, MissingContent):
+            return resolved
+
         environment = self._environment.current()
         with self._slots.lease():
-            return self._compile(snapshot, environment)
+            return self._compile(resolved, environment)
 
     def _compile(self, snapshot: Snapshot, environment: Environment) -> BuildResult:
         deadline = time.monotonic() + self._limits.max_build_seconds
+        plan = self._planner.plan(snapshot, environment)
         diagnostics: list[Diagnostic] = []
         timed_out_file = ""
         with self._sandbox.create(snapshot.files, self._limits) as workspace:
-            for source in snapshot.files:
+            for source in plan.files:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     timed_out_file = source.path
@@ -95,11 +115,28 @@ class CompileSnapshot:
             dropped=dropped,
         )
 
+    def _resolve_content(self, snapshot: Snapshot) -> Snapshot | MissingContent:
+        files: list[SourceFile] = []
+        missing: list[str] = []
+        for source in snapshot.files:
+            if not source.is_content_less():
+                files.append(source)
+                continue
+            content = self._content.find(source.digest)
+            if content is None:
+                missing.append(source.path)
+                files.append(source)
+            else:
+                files.append(self._snapshot.with_content(source, content))
+        if missing:
+            return MissingContent(paths=tuple(missing))
+        return Snapshot(files=tuple(files), roots=snapshot.roots)
+
     def _build_id(self, environment: Environment, snapshot: Snapshot) -> str:
         manifest = {
             "environment_id": environment.environment_id,
             "files": sorted(
-                [source.path, source.digest()] for source in snapshot.files
+                [source.path, source.digest] for source in snapshot.files
             ),
             "roots": sorted(snapshot.roots),
         }
