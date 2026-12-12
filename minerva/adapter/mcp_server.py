@@ -16,6 +16,7 @@ from minerva.adapter.olean_store import FileOleanStore
 from minerva.adapter.sandbox import SandboxFactory
 from minerva.adapter.workspace_olean import WorkspaceOleanFiles
 from minerva.application.build.model import BuildError
+from minerva.application.build.repository import BuildService
 from minerva.application.build.use_case import BuildLifecycle, CompileModules, CompileSnapshot
 from minerva.application.cache.use_case import ModuleCache
 from minerva.application.environment.model import Limits
@@ -36,7 +37,7 @@ class MinervaTools:
     def __init__(
         self,
         environment: EnvironmentRepository,
-        build: BuildLifecycle,
+        build: BuildService,
         limits: Limits,
     ) -> None:
         self._environment = environment

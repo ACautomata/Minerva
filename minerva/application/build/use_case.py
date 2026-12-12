@@ -18,20 +18,23 @@ from minerva.application.build.model import (
 )
 from minerva.application.diagnostics.model import Diagnostic, DiagnosticBudget
 from minerva.application.build.repository import (
+    BuildIdentitySource,
     BuildRecordStore,
     BuildSandbox,
+    BuildService,
     BuildWorkspace,
     CompilerDriver,
+    ModuleCompiler,
+    SnapshotCompiler,
     WorkspaceOleans,
 )
-from minerva.application.cache.use_case import ModuleCache
+from minerva.application.cache.repository import ModuleArtifacts
 from minerva.application.environment.model import Environment, Limits
 from minerva.application.environment.repository import EnvironmentRepository
 from minerva.application.graph.model import BuildPlan
-from minerva.application.graph.use_case import PlanBuild
+from minerva.application.graph.repository import BuildPlanner
 from minerva.application.snapshot.model import MissingContent, Snapshot, SnapshotError, SourceFile
-from minerva.application.snapshot.repository import ArchiveReader, ContentStore
-from minerva.application.snapshot.use_case import SnapshotParser
+from minerva.application.snapshot.repository import ArchiveReader, ContentStore, SnapshotReader
 
 
 class BuildSlots:
@@ -80,7 +83,7 @@ class CompileModules:
     """
 
     def __init__(
-        self, compiler: CompilerDriver, cache: ModuleCache, oleans: WorkspaceOleans
+        self, compiler: CompilerDriver, cache: ModuleArtifacts, oleans: WorkspaceOleans
     ) -> None:
         self._compiler = compiler
         self._cache = cache
@@ -162,10 +165,10 @@ class CompileSnapshot:
     def __init__(
         self,
         sandbox: BuildSandbox,
-        modules: CompileModules,
+        modules: ModuleCompiler,
         limits: Limits,
-        snapshot: SnapshotParser,
-        planner: PlanBuild,
+        snapshot: SnapshotReader,
+        planner: BuildPlanner,
         content: ContentStore,
         archive: ArchiveReader,
         budget: DiagnosticBudget | None = None,
@@ -379,10 +382,10 @@ class BuildLifecycle:
 
     def __init__(
         self,
-        compiler: CompileSnapshot,
+        compiler: SnapshotCompiler,
         environment: EnvironmentRepository,
         records: BuildRecordStore,
-        identity: BuildIdentity | None = None,
+        identity: BuildIdentitySource | None = None,
     ) -> None:
         self._compiler = compiler
         self._environment = environment

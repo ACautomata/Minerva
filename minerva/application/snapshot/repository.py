@@ -1,4 +1,7 @@
+from collections.abc import Mapping, Sequence
 from typing import Any, Protocol
+
+from minerva.application.snapshot.model import Snapshot, SourceFile
 
 
 class ContentStore(Protocol):
@@ -21,3 +24,13 @@ class ArchiveReader(Protocol):
     """
 
     def read(self, archive: Any) -> list[Any]: ...
+
+
+class SnapshotReader(Protocol):
+    """Validate manifests, attach resolved content, and settle inferred roots."""
+
+    def parse(self, arguments: Mapping[str, Any], roots: Sequence[str] | None) -> Snapshot: ...
+
+    def with_content(self, source: SourceFile, content: str) -> SourceFile: ...
+
+    def with_resolved_roots(self, snapshot: Snapshot) -> Snapshot: ...

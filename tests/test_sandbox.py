@@ -1,5 +1,6 @@
 import asyncio
 import os
+import socket
 import time
 from pathlib import Path
 
@@ -215,8 +216,6 @@ async def test_many_diagnostics_are_truncated_with_an_exact_dropped_count(
 async def test_build_processes_cannot_reach_the_network(
     start_server, fake_toolchain
 ):
-    import socket
-
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.bind(("127.0.0.1", 0))
     listener.listen(1)

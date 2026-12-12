@@ -1,8 +1,11 @@
 from collections.abc import Sequence
 from typing import Protocol
 
+from minerva.application.cache.model import CachedModule, ModuleKeys
 from minerva.application.diagnostics.model import Diagnostic
-from minerva.application.cache.model import CachedModule
+from minerva.application.environment.model import Environment
+from minerva.application.graph.model import BuildPlan
+from minerva.application.snapshot.model import SourceFile
 
 
 class OleanCache(Protocol):
@@ -28,6 +31,25 @@ class OleanCache(Protocol):
         key: str,
         module: str,
         source_path: str,
+        olean: bytes,
+        diagnostics: Sequence[Diagnostic],
+    ) -> None: ...
+
+
+class ModuleArtifacts(Protocol):
+    """Per-module cache keys and oleans as the build sees them."""
+
+    def keys(self, plan: BuildPlan, environment: Environment) -> ModuleKeys: ...
+
+    def find(
+        self, environment: Environment, key: str, source: SourceFile
+    ) -> CachedModule | None: ...
+
+    def store(
+        self,
+        environment: Environment,
+        key: str,
+        source: SourceFile,
         olean: bytes,
         diagnostics: Sequence[Diagnostic],
     ) -> None: ...
