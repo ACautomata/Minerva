@@ -85,7 +85,7 @@ class CompileModules:
                 continue
 
             key = keys.key_for(module)
-            cached = self._cache.find(environment, key)
+            cached = self._cache.find(environment, key, source)
             if cached is not None and all(dependency in built for dependency in dependencies):
                 self._materialise(workspace, source, cached.olean)
                 diagnostics.extend(cached.diagnostics)
@@ -109,7 +109,7 @@ class CompileModules:
 
             artifact = self._artifact(workspace, source)
             if artifact is not None:
-                self._cache.store(environment, key, artifact, produced)
+                self._cache.store(environment, key, source, artifact, produced)
             built.add(module)
 
         return ModuleCompilation(tuple(diagnostics))

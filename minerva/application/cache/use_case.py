@@ -1,5 +1,5 @@
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from hashlib import sha256
 
 from minerva.application.build.model import Diagnostic
@@ -7,6 +7,7 @@ from minerva.application.cache.model import CachedModule, ModuleKey, ModuleKeys
 from minerva.application.cache.repository import OleanCache
 from minerva.application.environment.model import Environment
 from minerva.application.graph.model import BuildPlan
+from minerva.application.snapshot.model import SourceFile
 
 
 class ComputeModuleKeys:
@@ -16,9 +17,7 @@ class ComputeModuleKeys:
     its environment, the closure of what it imports, and its own bytes. Direct
     imports are identified recursively -- a snapshot import by its own key, an
     environment import by ``(environment_id, module)`` -- so the closure hash of
-    a module transitively pins every module it depends on. The module name is
-    part of the key because a Lean olean embeds the module it belongs to: two
-    modules with identical sources are not interchangeable artifacts.
+    a module transitively pins every module it depends on.
 
     Keys are computed in the plan's topological order, so every snapshot import
     already has a key when its dependent is reached.
@@ -29,12 +28,7 @@ class ComputeModuleKeys:
         keys: dict[str, str] = {}
         for source in plan.files:
             closure = self._closure_hash(source.imports, sources, keys, environment)
-            material = [
-                environment.environment_id,
-                source.module,
-                closure,
-                source.digest,
-            ]
+            material = [environment.environment_id, closure, source.digest]
             keys[source.module] = self._digest(material)
         return ModuleKeys(
             entries=tuple(ModuleKey(module=module, key=keys[module]) for module in keys)
@@ -43,7 +37,7 @@ class ComputeModuleKeys:
     def _closure_hash(
         self,
         imports: Sequence[str],
-        sources: dict[str, object],
+        sources: Mapping[str, SourceFile],
         keys: dict[str, str],
         environment: Environment,
     ) -> str:
@@ -79,14 +73,24 @@ class ModuleCache:
     def keys(self, plan: BuildPlan, environment: Environment) -> ModuleKeys:
         return self._keys.compute(plan, environment)
 
-    def find(self, environment: Environment, key: str) -> CachedModule | None:
-        return self._store.find(environment.environment_id, key)
+    def find(self, environment: Environment, key: str, source: SourceFile) -> CachedModule | None:
+        return self._store.find(
+            environment.environment_id, key, source.module, source.path
+        )
 
     def store(
         self,
         environment: Environment,
         key: str,
+        source: SourceFile,
         olean: bytes,
         diagnostics: Sequence[Diagnostic],
     ) -> None:
-        self._store.store(environment.environment_id, key, olean, diagnostics)
+        self._store.store(
+            environment.environment_id,
+            key,
+            source.module,
+            source.path,
+            olean,
+            diagnostics,
+        )

@@ -1,4 +1,4 @@
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from minerva.application.build.model import Diagnostic
@@ -23,9 +23,6 @@ class ModuleKeys:
             if entry.module == module:
                 return entry.key
         raise KeyError(module)
-
-    def as_mapping(self) -> Mapping[str, str]:
-        return {entry.module: entry.key for entry in self.entries}
 
 
 @dataclass(frozen=True)

@@ -24,7 +24,13 @@ class FileOleanStore:
     def __init__(self, cache_dir: Path) -> None:
         self._root = cache_dir / "olean"
 
-    def find(self, environment_id: str, key: str) -> CachedModule | None:
+    def find(
+        self,
+        environment_id: str,
+        key: str,
+        module: str,
+        source_path: str,
+    ) -> CachedModule | None:
         olean_path = self._path(environment_id, key, ".olean")
         metadata_path = self._path(environment_id, key, ".json")
         try:
@@ -32,13 +38,24 @@ class FileOleanStore:
             payload = json.loads(metadata_path.read_text(encoding="utf-8"))
         except (FileNotFoundError, json.JSONDecodeError):
             return None
-        diagnostics = tuple(Diagnostic.from_dict(item) for item in payload["diagnostics"])
+        if not isinstance(payload, dict) or not isinstance(payload.get("diagnostics"), list):
+            return None
+        if payload.get("module") != module or payload.get("path") != source_path:
+            # Byte-identical modules may share a key; an olean is only valid
+            # for the module (and diagnostic path) that produced it.
+            return None
+        try:
+            diagnostics = tuple(Diagnostic.from_dict(item) for item in payload["diagnostics"])
+        except (KeyError, TypeError, ValueError):
+            return None
         return CachedModule(key=key, olean=olean, diagnostics=diagnostics)
 
     def store(
         self,
         environment_id: str,
         key: str,
+        module: str,
+        source_path: str,
         olean: bytes,
         diagnostics: Sequence[Diagnostic],
     ) -> None:
@@ -48,6 +65,8 @@ class FileOleanStore:
             return
         olean_path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
+            "module": module,
+            "path": source_path,
             "diagnostics": [diagnostic.to_dict() for diagnostic in diagnostics],
         }
         canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True)
