@@ -23,3 +23,8 @@ testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+# The Mathlib smoke test needs a multi-gigabyte environment image; it is opt-in.
+addopts = "-m 'not mathlib'"
+markers = [
+    "mathlib: requires a configured full Mathlib environment; run with -m mathlib",
+]

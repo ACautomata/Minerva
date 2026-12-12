@@ -1,1 +1,94 @@
 # Minerva
+
+Stateless MCP service for compiling Lean 4 snapshots. The spec is issue #2;
+domain vocabulary is in `GLOSSARY.md` and the decisions in `docs/adr/`.
+
+## Running the bare-toolchain environment
+
+```bash
+python -m pytest                 # test suite (no Mathlib needed)
+MINERVA_TOKEN=<token> minerva    # serve on 127.0.0.1:8000/mcp
+```
+
+`MINERVA_LEAN_BIN` selects the `lean` binary (default `lean` on `PATH`),
+`MINERVA_CACHE_DIR` the shared build cache, and `MINERVA_MAX_*` the limits
+reported by `environment()`.
+
+## Environment identity
+
+`environment()` reports exactly one immutable environment: the Lean toolchain
+plus the preset packages declared in a JSON manifest. The checked-in default is
+`minerva/application/environment/preset-packages.json` (the bare toolchain);
+`MINERVA_ENVIRONMENT_MANIFEST` points at a different file.
+
+Manifest shape:
+
+```json
+{
+  "toolchain": {"name": "lean", "module_roots": ["Init", "Std", "Lean", "Lake"]},
+  "packages": [
+    {"name": "mathlib", "version": "v4.36.0", "module_roots": ["Mathlib"]}
+  ]
+}
+```
+
+`environment_id` is the SHA-256 of the canonical JSON of the probed Lean
+toolchain version and, for every package, its name, version and module roots.
+Changing the toolchain version or any manifest entry changes the id, and every
+build result echoes the same id.
+
+At startup every declared module root is probed under
+`$(lean --print-prefix)/lib/lean` (a top-level `X.olean` or `X/` directory). A
+declared root that is not installed aborts startup, and only declared roots are
+importable, so the manifest — not whatever happens to exist on disk — defines
+the environment.
+
+## Upgrade and retention
+
+A process serves one environment, but the shared olean cache keeps the trees of
+every environment that has run there. At startup the server reclaims each
+non-current environment tree whose newest modification is older than
+`MINERVA_ENVIRONMENT_RETENTION_DAYS` (default 7). The job is idempotent and
+never removes the served environment.
+
+Client manifests stay valid across an upgrade: source hashes are
+environment-independent, so a build under the new environment neither
+re-uploads source nor reuses stale oleans — the new `environment_id` is a cache
+miss and the modules recompile.
+
+## Full Mathlib environment
+
+`environments/` contains the production artifact. Build it from the repository
+root:
+
+```bash
+docker build -f environments/Dockerfile -t minerva:mathlib .
+docker run --rm -p 8000:8000 -e MINERVA_TOKEN=<token> minerva:mathlib
+```
+
+What the pieces do:
+
+1. `environments/mathlib.json` is the preset manifest. It declares Mathlib's
+   module root; keep its `version` equal to the Mathlib tag you build.
+2. `environments/build-mathlib-environment.sh` clones Mathlib at `MATHLIB_REF`
+   (default `v4.36.0`), runs `lake exe cache get`, builds it, copies the oleans
+   into `$(lean --print-prefix)/lib/lean`, and smoke-checks `import Mathlib`.
+   Run it directly on a host with the matching toolchain if you are not using
+   Docker: `environments/build-mathlib-environment.sh /opt/mathlib`.
+3. `environments/Dockerfile` starts from `leanprover/lean4:v4.36.0`, runs the
+   build script, installs Minerva into a venv, and sets
+   `MINERVA_ENVIRONMENT_MANIFEST=/opt/minerva/environments/mathlib.json`.
+
+Discovery is the same as on any host: the server reads the manifest, probes the
+declared roots under the Lean prefix, and derives `environment_id` from the
+toolchain version plus the manifest. Mount a persistent volume at
+`/var/cache/minerva` to keep the shared olean cache across containers.
+
+The Mathlib smoke test is deselected by default. Against a host or image with
+the environment installed:
+
+```bash
+MINERVA_MATHLIB_SMOKE=1 \
+MINERVA_ENVIRONMENT_MANIFEST=environments/mathlib.json \
+pytest -m mathlib tests/test_mathlib_environment.py
+```
