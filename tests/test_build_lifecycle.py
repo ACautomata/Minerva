@@ -133,7 +133,7 @@ async def test_another_replica_reads_the_build_record(
         )
 
     assert done["status"] == "done" and done["ok"] is True
-    assert [call["file"] for call in fake_toolchain.calls()] == ["Main.lean"]
+    assert [entry["file"] for entry in fake_toolchain.calls()] == ["Main.lean"]
 
 
 async def test_concurrent_submissions_share_one_compiler_run(server, fake_toolchain):
@@ -150,7 +150,7 @@ async def test_concurrent_submissions_share_one_compiler_run(server, fake_toolch
     assert first["status"] == "done" and second["status"] == "done"
     assert first["build_id"] == second["build_id"]
     assert first == second
-    assert [call["file"] for call in fake_toolchain.calls()] == ["Main.lean"]
+    assert [entry["file"] for entry in fake_toolchain.calls()] == ["Main.lean"]
 
 
 async def test_wait_ms_zero_returns_running_immediately(server, fake_toolchain):
@@ -225,7 +225,7 @@ async def test_cancelling_a_queued_build_never_starts_the_compiler(
         assert await server.call_tool(
             session, "cancel_build", {"build_id": second["build_id"]}
         ) == {"status": "cancelled"}
-        assert [call["file"] for call in fake_toolchain.calls()] == ["First.lean"], (
+        assert [entry["file"] for entry in fake_toolchain.calls()] == ["First.lean"], (
             "a queued build must be cancelled before it reaches the compiler"
         )
 
@@ -259,7 +259,7 @@ async def test_cancelling_a_running_build_releases_its_concurrency_slot(
         done = await wait_for_build(server, session, second["build_id"], {"done"})
 
     assert done["ok"] is True
-    assert [call["file"] for call in fake_toolchain.calls()] == ["First.lean", "Second.lean"]
+    assert [entry["file"] for entry in fake_toolchain.calls()] == ["First.lean", "Second.lean"]
 
 
 async def test_cancel_after_completion_is_a_no_op(server, fake_toolchain):
