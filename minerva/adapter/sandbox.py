@@ -159,8 +159,21 @@ class LinuxSandbox:
         cgroup_limits = cgroups is not None
 
         bwrap = shutil.which("bwrap")
+        # ``--dev`` must follow the read-only bind of ``/``: it replaces the
+        # bind-mounted ``/dev`` with a fresh devtmpfs. Without it Lean cannot
+        # open /dev/urandom inside the sandbox and aborts at startup.
         if bwrap and cls._probe(
-            [bwrap, "--unshare-net", "--die-with-parent", "--ro-bind", "/", "/", "/bin/true"]
+            [
+                bwrap,
+                "--unshare-net",
+                "--die-with-parent",
+                "--ro-bind",
+                "/",
+                "/",
+                "--dev",
+                "/dev",
+                "/bin/true",
+            ]
         ):
             if euid != 0:
                 return cls(
@@ -170,27 +183,42 @@ class LinuxSandbox:
                         read_only_environment=True,
                         cgroup_limits=cgroup_limits,
                     ),
-                    (bwrap, "--unshare-net", "--die-with-parent", "--ro-bind", "/", "/"),
+                    (
+                        bwrap,
+                        "--unshare-net",
+                        "--die-with-parent",
+                        "--ro-bind",
+                        "/",
+                        "/",
+                        "--dev",
+                        "/dev",
+                    ),
                     None,
                     None,
                     True,
                     cgroups,
                 )
-            if nobody and cls._probe(
-                [
-                    bwrap,
-                    "--unshare-net",
-                    "--unshare-user",
-                    "--die-with-parent",
-                    "--uid",
-                    str(nobody[0]),
-                    "--gid",
-                    str(nobody[1]),
-                    "--ro-bind",
-                    "/",
-                    "/",
-                    "/bin/true",
-                ]
+            if (
+                nobody
+                and cls._probe_bwrap_workspace(bwrap, nobody)
+                and cls._probe(
+                    [
+                        bwrap,
+                        "--unshare-net",
+                        "--unshare-user",
+                        "--die-with-parent",
+                        "--uid",
+                        str(nobody[0]),
+                        "--gid",
+                        str(nobody[1]),
+                        "--ro-bind",
+                        "/",
+                        "/",
+                        "--dev",
+                        "/dev",
+                        "/bin/true",
+                    ]
+                )
             ):
                 return cls(
                     SandboxCapabilities(
@@ -211,6 +239,8 @@ class LinuxSandbox:
                         "--ro-bind",
                         "/",
                         "/",
+                        "--dev",
+                        "/dev",
                     ),
                     nobody,
                     None,
@@ -332,6 +362,51 @@ class LinuxSandbox:
                 continue
             return entry.pw_uid, entry.pw_gid
         return None
+
+    @classmethod
+    def _probe_bwrap_workspace(cls, bwrap: str, nobody: tuple[int, int]) -> bool:
+        """Check that ``bwrap --uid`` can actually write the build workspace.
+
+        Inside the user namespace ``--uid`` names, the uid is only meaningful
+        when the namespace maps it; on hosts where it does not, the compiler
+        runs as the overflow uid, cannot create its olean, and exits nonzero
+        without a diagnostic. Probe a real workspace before committing to the
+        bwrap mode so those hosts fall through to ``unshare`` + ``setpriv``.
+        """
+        with tempfile.TemporaryDirectory(prefix="minerva-bwrap-probe-") as root:
+            try:
+                os.chown(root, *nobody)
+            except OSError:
+                return False
+            completed = subprocess.run(
+                [
+                    bwrap,
+                    "--unshare-net",
+                    "--unshare-user",
+                    "--die-with-parent",
+                    "--uid",
+                    str(nobody[0]),
+                    "--gid",
+                    str(nobody[1]),
+                    "--ro-bind",
+                    "/",
+                    "/",
+                    "--dev",
+                    "/dev",
+                    "--bind",
+                    root,
+                    root,
+                    "--chdir",
+                    root,
+                    "--",
+                    "/bin/sh",
+                    "-c",
+                    "touch probe",
+                ],
+                capture_output=True,
+                timeout=10,
+            )
+            return completed.returncode == 0 and (Path(root) / "probe").exists()
 
     @classmethod
     def _probe(cls, command: Sequence[str]) -> bool:
