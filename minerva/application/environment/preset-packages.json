@@ -1,0 +1,7 @@
+{
+  "toolchain": {
+    "name": "lean",
+    "module_roots": ["Init", "Std", "Lean", "Lake"]
+  },
+  "packages": []
+}
