@@ -8,6 +8,7 @@ from minerva.application.snapshot.model import Snapshot, SnapshotError, SourceFi
 
 LEAN_SUFFIX = ".lean"
 IMPORT_LINE = re.compile(r"^\s*import\s+(\S+)\s*$")
+SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 
 
 class SnapshotParser:
@@ -64,7 +65,13 @@ class SnapshotParser:
                     "missing_digest",
                     f"file {path!r} needs inline content or a sha256 digest",
                 )
-            return declared_digest.lower()
+            digest = declared_digest.lower()
+            if not SHA256_HEX.match(digest):
+                raise SnapshotError(
+                    "missing_digest",
+                    f"file {path!r} must give a sha256 digest of 64 hex characters",
+                )
+            return digest
 
         if not isinstance(content, str):
             raise SnapshotError("missing_digest", f"file {path!r} has non-text content")

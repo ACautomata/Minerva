@@ -6,7 +6,7 @@ from mcp.types import CallToolResult, TextContent
 from starlette.types import ASGIApp
 
 from minerva.adapter.auth import BearerAuthMiddleware, MCPTransportMiddleware
-from minerva.adapter.content_store import EmptyContentStore
+from minerva.adapter.content_store import FileContentStore
 from minerva.adapter.lean_compiler import LeanCompiler, LeanToolchain
 from minerva.adapter.sandbox import SandboxFactory
 from minerva.application.build.use_case import CompileSnapshot
@@ -66,7 +66,7 @@ class MinervaServer:
             limits=settings.limits,
             snapshot=SnapshotParser(),
             planner=PlanBuild(),
-            content=EmptyContentStore(),
+            content=FileContentStore(settings.cache_dir),
             max_concurrent_builds=settings.max_concurrent_builds,
         )
         tools = MinervaTools(environment, build, settings.limits)

@@ -1,5 +1,7 @@
 import os
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 from minerva.application.environment.model import Limits
 
@@ -28,6 +30,24 @@ class Settings:
     limits: Limits = Limits()
     max_concurrent_builds: int | None = None
     sandbox_backend: str = DEFAULT_SANDBOX_BACKEND
+    cache_dir: Path = Path.home() / ".cache" / "minerva"
+
+    @classmethod
+    def default_cache_dir(cls) -> Path:
+        """The shared build cache lives under the user cache directory.
+
+        ``MINERVA_CACHE_DIR`` overrides it outright; otherwise XDG on Linux and
+        ``~/Library/Caches`` on macOS follow the platform convention.
+        """
+        configured = os.environ.get("MINERVA_CACHE_DIR")
+        if configured:
+            return Path(configured)
+        xdg_cache = os.environ.get("XDG_CACHE_HOME")
+        if xdg_cache:
+            return Path(xdg_cache) / "minerva"
+        if sys.platform == "darwin":
+            return Path.home() / "Library" / "Caches" / "minerva"
+        return Path.home() / ".cache" / "minerva"
 
     @classmethod
     def from_environment(cls) -> "Settings":
@@ -53,4 +73,5 @@ class Settings:
             sandbox_backend=os.environ.get(
                 "MINERVA_SANDBOX_BACKEND", DEFAULT_SANDBOX_BACKEND
             ),
+            cache_dir=cls.default_cache_dir(),
         )
