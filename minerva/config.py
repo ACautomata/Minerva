@@ -9,6 +9,12 @@ DEFAULT_TOKEN = "dev-token"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8000
 DEFAULT_SANDBOX_BACKEND = "auto"
+DEFAULT_ENVIRONMENT_MANIFEST = (
+    Path(__file__).resolve().parent
+    / "application"
+    / "environment"
+    / "preset-packages.json"
+)
 
 
 @dataclass(frozen=True)
@@ -24,6 +30,11 @@ class Settings:
     ``MINERVA_MAX_FILES``, ``MINERVA_MAX_SOURCE_BYTES`` and
     ``MINERVA_MAX_COMPRESSION_RATIO`` tune the snapshot-archive limits; the
     ratio is the decompressed-to-compressed guard against transfer bombs.
+
+    ``MINERVA_ENVIRONMENT_MANIFEST`` points at the preset package manifest that
+    declares the served packages and their module roots; the checked-in default
+    describes the bare Lean toolchain. A production image points it at a
+    manifest that also declares Mathlib.
     """
 
     token: str = DEFAULT_TOKEN
@@ -34,6 +45,7 @@ class Settings:
     max_concurrent_builds: int | None = None
     sandbox_backend: str = DEFAULT_SANDBOX_BACKEND
     cache_dir: Path = Path.home() / ".cache" / "minerva"
+    environment_manifest: Path = DEFAULT_ENVIRONMENT_MANIFEST
 
     @classmethod
     def default_cache_dir(cls) -> Path:
@@ -91,4 +103,10 @@ class Settings:
                 "MINERVA_SANDBOX_BACKEND", DEFAULT_SANDBOX_BACKEND
             ),
             cache_dir=cls.default_cache_dir(),
+            environment_manifest=Path(
+                os.environ.get(
+                    "MINERVA_ENVIRONMENT_MANIFEST",
+                    str(DEFAULT_ENVIRONMENT_MANIFEST),
+                )
+            ),
         )

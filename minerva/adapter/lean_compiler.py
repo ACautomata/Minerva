@@ -39,11 +39,13 @@ class LeanToolchain:
         )
         return Path(completed.stdout.strip()) / "lib" / "lean"
 
-    def modules(self) -> frozenset[str]:
-        """Module roots the fixed environment provides.
+    def available_module_roots(self) -> frozenset[str]:
+        """Module roots the toolchain installs on this host.
 
         A top-level ``X.olean`` makes ``X`` importable, and a first-level
-        directory ``X/`` makes every ``X.*`` module importable.
+        directory ``X/`` makes every ``X.*`` module importable. The preset
+        manifest is validated against this set; only the roots it declares are
+        exposed as the environment's importable surface.
         """
         directory = self.olean_directory()
         if not directory.is_dir():

@@ -7,6 +7,7 @@ from starlette.types import ASGIApp
 
 from minerva.adapter.auth import BearerAuthMiddleware, MCPTransportMiddleware
 from minerva.adapter.content_store import FileContentStore
+from minerva.adapter.environment_manifest import EnvironmentManifestFile
 from minerva.adapter.lean_compiler import LeanCompiler, LeanToolchain
 from minerva.adapter.olean_store import FileOleanStore
 from minerva.adapter.sandbox import SandboxFactory
@@ -61,7 +62,10 @@ class MinervaTools:
 class MinervaServer:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
-        environment = ResolveEnvironment(LeanToolchain(settings.lean_bin))
+        environment = ResolveEnvironment(
+            LeanToolchain(settings.lean_bin),
+            EnvironmentManifestFile(settings.environment_manifest).load(),
+        )
         module_cache = ModuleCache(FileOleanStore(settings.cache_dir))
         build = CompileSnapshot(
             environment=environment,
