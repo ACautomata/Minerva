@@ -2,6 +2,7 @@ import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 from typing import Any
 
 from minerva.application.diagnostics.model import Diagnostic, RawDiagnostic
@@ -9,10 +10,19 @@ from minerva.application.diagnostics.model import Diagnostic, RawDiagnostic
 
 @dataclass(frozen=True)
 class SandboxCapabilities:
-    """Isolation guarantees a sandbox backend can actually enforce."""
+    """Isolation guarantees a sandbox backend can actually enforce.
+
+    ``network_isolation`` is an empty network namespace; ``unprivileged_uid``
+    means compiler processes never run as root; ``read_only_environment`` means
+    everything outside the per-build workspace is mounted read-only;
+    ``cgroup_limits`` means CPU, memory and PID limits come from a cgroup v2
+    hierarchy rather than only from rlimits (which remain the fallback).
+    """
 
     network_isolation: bool
     unprivileged_uid: bool
+    read_only_environment: bool = False
+    cgroup_limits: bool = False
 
 
 @dataclass(frozen=True)
@@ -25,7 +35,9 @@ class SandboxPolicy:
     and ``run_as_gid`` ask the driver to drop privileges before ``exec`` (used
     when the server itself runs as root). ``max_memory_bytes`` and
     ``max_cpu_seconds`` are applied as ``RLIMIT_AS`` and ``RLIMIT_CPU`` where the
-    host supports them.
+    host supports them. ``cgroup_path`` names a per-build cgroup v2 directory
+    the driver joins before ``exec``; it is ``None`` when the backend could not
+    create one.
     """
 
     max_memory_bytes: int
@@ -33,6 +45,7 @@ class SandboxPolicy:
     run_as_uid: int | None = None
     run_as_gid: int | None = None
     launcher: tuple[str, ...] = ()
+    cgroup_path: Path | None = None
 
 
 @dataclass(frozen=True)

@@ -71,10 +71,10 @@ class LeanCompiler:
     Each invocation runs in its own process group (``start_new_session``) so a
     wall-clock timeout or a cancel can SIGKILL the compiler together with
     everything it spawned, leaving no orphans. The sandbox policy supplies the
-    launcher (network namespace, uid), the memory/CPU rlimits, and the
-    privilege drop. The wait loop re-checks cancellation between short polls,
-    so a cancel reaches the child promptly rather than at the next module
-    boundary.
+    launcher (network namespace, uid), the memory/CPU rlimits, the privilege
+    drop, and the per-build cgroup the child joins before ``exec``. The wait
+    loop re-checks cancellation between short polls, so a cancel reaches the
+    child promptly rather than at the next module boundary.
 
     ``lean --json`` only writes an olean when asked: without ``-o`` the module
     is checked but no artifact appears, so downstream ``import``s would fail
@@ -157,6 +157,14 @@ class LeanCompiler:
 
     def _preexec(self, policy: SandboxPolicy):
         def apply() -> None:
+            if policy.cgroup_path is not None:
+                # Join the per-build cgroup before exec (and before dropping
+                # privileges) so the compiler and everything it spawns inherit
+                # cpu.max / memory.max / pids.max.
+                try:
+                    (policy.cgroup_path / "cgroup.procs").write_text(str(os.getpid()))
+                except OSError:
+                    pass
             try:
                 resource.setrlimit(
                     resource.RLIMIT_AS,

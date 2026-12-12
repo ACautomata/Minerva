@@ -14,6 +14,36 @@ MINERVA_TOKEN=<token> minerva    # serve on 127.0.0.1:8000/mcp
 `MINERVA_CACHE_DIR` the shared build cache, and `MINERVA_MAX_*` the limits
 reported by `environment()`.
 
+## Sandbox guarantees
+
+Every build gets a fresh temporary workspace that is removed when the build
+ends, whether it succeeded, failed, timed out or was cancelled. Compiler
+processes run in their own process group, and the driver SIGKILLs the whole
+group at the wall-clock deadline. `MINERVA_SANDBOX_BACKEND` selects `auto`
+(default), `linux` or `portable`; `auto` picks the strongest backend the host
+supports.
+
+| backend | network | compiler uid | filesystem view | cgroup limits |
+| --- | --- | --- | --- | --- |
+| `portable` (macOS / development) | host network | server's uid | read/write host | none |
+| `linux` + `bwrap` | empty netns | `nobody` (user netns) | read-only host, workspace writable | when available |
+| `linux` + `unshare --net` | empty netns | `nobody` via `setpriv` (as root) | read/write host | when available |
+| `linux`, neither tool | host network | `nobody` (as root) | read/write host | when available |
+
+The cgroup column is capability-probed at startup. A writable cgroup v2
+hierarchy (for example a systemd-delegated `/sys/fs/cgroup/minerva`) gives each
+build its own group with `cpu.max` set to one core, `memory.max` set to
+`MINERVA_MAX_BUILD_MEMORY_BYTES`, and `pids.max` set to 512; the compiler joins
+the group before `exec`, so every descendant inherits the limits. Without that
+hierarchy, `RLIMIT_AS` / `RLIMIT_CPU` remain the fallback (macOS rejects
+`RLIMIT_AS`). `SandboxFactory.capabilities()` reports the flags the selected
+backend actually enforces, and the network / non-root / cgroup tests are
+skipped when the host cannot provide them.
+
+A `linux` backend without `bwrap` or `unshare` still runs, with the weaker
+guarantees in the table; deployments that need network isolation should ensure
+one of them is installed.
+
 ## Environment identity
 
 `environment()` reports exactly one immutable environment: the Lean toolchain
