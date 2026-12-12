@@ -2,7 +2,7 @@ import json
 from typing import Any
 
 from mcp.server import MCPServer
-from mcp_types import CallToolResult, TextContent
+from mcp.types import CallToolResult, TextContent
 from starlette.types import ASGIApp
 
 from minerva.adapter.auth import BearerAuthMiddleware, MCPTransportMiddleware
