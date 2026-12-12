@@ -65,6 +65,12 @@ def test_get_is_method_not_allowed(server):
     assert response.status_code == 405
 
 
+def test_get_is_method_not_allowed_without_a_token(server):
+    response = httpx.get(server.base_url)
+
+    assert response.status_code == 405
+
+
 def test_delete_is_method_not_allowed(server):
     response = httpx.request("DELETE", server.base_url, headers=full_headers("test-token"))
 

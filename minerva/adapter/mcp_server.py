@@ -1,6 +1,7 @@
 from typing import Any
 
 from mcp.server import MCPServer
+from starlette.types import ASGIApp
 
 from minerva.adapter.auth import BearerAuthMiddleware, MCPTransportMiddleware
 from minerva.adapter.lean_compiler import LeanCompiler, LeanToolchain
@@ -64,16 +65,19 @@ class MinervaServer:
             tools.compile,
             name="compile",
             description=(
-                "Compile an inline single-file snapshot and return structured diagnostics."
+                "Compile an inline snapshot of source files in an isolated build and "
+                "return structured diagnostics."
             ),
         )
 
-    def asgi_app(self):
+    def asgi_app(self) -> ASGIApp:
         mcp_app = self._mcp.streamable_http_app(
             streamable_http_path="/mcp",
             stateless_http=True,
             json_response=True,
             max_request_body_size=self._settings.limits.max_call_bytes,
         )
-        transport_app = MCPTransportMiddleware(mcp_app, path="/mcp")
-        return BearerAuthMiddleware(transport_app, self._settings.token)
+        return MCPTransportMiddleware(
+            BearerAuthMiddleware(mcp_app, self._settings.token),
+            path="/mcp",
+        )
