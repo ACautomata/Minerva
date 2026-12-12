@@ -2,6 +2,7 @@ from typing import Any
 
 from mcp.server import MCPServer
 
+from minerva.adapter.auth import BearerAuthMiddleware, MCPTransportMiddleware
 from minerva.adapter.lean_compiler import LeanToolchain
 from minerva.application.environment.model import Limits
 from minerva.application.environment.repository import EnvironmentRepository
@@ -43,9 +44,11 @@ class MinervaServer:
         )
 
     def asgi_app(self):
-        return self._mcp.streamable_http_app(
+        mcp_app = self._mcp.streamable_http_app(
             streamable_http_path="/mcp",
             stateless_http=True,
             json_response=True,
             max_request_body_size=self._settings.limits.max_call_bytes,
         )
+        transport_app = MCPTransportMiddleware(mcp_app, path="/mcp")
+        return BearerAuthMiddleware(transport_app, self._settings.token)
