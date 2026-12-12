@@ -1,6 +1,8 @@
 import json
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any
 
 MAX_DIAGNOSTICS = 200
@@ -53,6 +55,7 @@ class CompilerRun:
     exit_code: int
     diagnostics: tuple[RawDiagnostic, ...]
     timed_out: bool = False
+    cancelled: bool = False
 
 
 @dataclass(frozen=True)
@@ -155,10 +158,13 @@ class ModuleCompilation:
     ``timed_out_file`` names the module that was running (or was next to run)
     when the build's wall clock expired; the caller replaces the partial
     diagnostics with the single timeout diagnostic, as it always has.
+    ``cancelled`` means the build was stopped from the outside and has no
+    result to report.
     """
 
     diagnostics: tuple[Diagnostic, ...]
     timed_out_file: str | None = None
+    cancelled: bool = False
 
 
 @dataclass(frozen=True)
@@ -180,3 +186,81 @@ class BuildResult:
             "diagnostics": [diagnostic.to_dict() for diagnostic in self.diagnostics],
             "dropped": self.dropped,
         }
+
+
+class BuildState(StrEnum):
+    """Where a build is in its lifecycle."""
+
+    RUNNING = "running"
+    DONE = "done"
+    CANCELLED = "cancelled"
+    ERROR = "error"
+
+
+@dataclass(frozen=True)
+class BuildRecord:
+    """A build's persisted state, readable from any replica.
+
+    ``result`` holds the wire ``done`` payload once the build finished; it is
+    ``None`` while running and for cancelled builds. ``error`` carries the
+    failure text when the build died of an internal fault instead of producing
+    a compile result. The record is an internal shape: only the wire shapes
+    ``running`` / ``done`` / the ``build_cancelled`` and ``build_not_found``
+    errors are contractual.
+    """
+
+    build_id: str
+    state: BuildState
+    result: dict[str, Any] | None = None
+    error: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "build_id": self.build_id,
+            "state": self.state.value,
+            "result": self.result,
+            "error": self.error,
+        }
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any]) -> "BuildRecord":
+        return cls(
+            build_id=str(payload["build_id"]),
+            state=BuildState(str(payload["state"])),
+            result=payload.get("result"),
+            error=payload.get("error"),
+        )
+
+
+class BuildError(Exception):
+    """A rejected build operation, carrying a stable protocol error code."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+    def to_dict(self) -> dict[str, str]:
+        return {"status": "error", "code": self.code, "message": self.message}
+
+
+class BuildCancellation:
+    """A cooperative cancel signal shared by the caller and the worker thread.
+
+    Threads poll ``is_cancelled`` at their own checkpoints: the slot queue, the
+    boundary between modules, and the compiler driver's wait loop. Setting the
+    event is all a cancel needs; the worker owns the cleanup.
+    """
+
+    def __init__(self) -> None:
+        self._event = threading.Event()
+
+    def cancel(self) -> None:
+        self._event.set()
+
+    def is_cancelled(self) -> bool:
+        return self._event.is_set()
+
+
+class BuildCancelled(Exception):
+    """Raised inside the worker when a build is stopped before it settles."""
