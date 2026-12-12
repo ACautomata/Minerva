@@ -31,6 +31,14 @@ from minerva.application.snapshot.use_case import SnapshotParser
 from minerva.config import Settings
 
 
+SERVER_INSTRUCTIONS = """\
+Minerva compiles Lean 4 snapshots against a fixed server-side environment: one Lean toolchain plus preset packages, identical for every request. Reach for it for per-file JSON diagnostics from that environment, or for Lean checks when no local toolchain is available.
+
+The loop: `environment` reports the Lean version, importable packages, and limits. `compile` submits a snapshot and returns diagnostics, a running build id, or the paths whose content is missing. `get_build` polls a running build until it finishes. `cancel_build` stops a queued or running build.
+
+Snapshots are stateless: a snapshot carries every local module the build imports, and the server caches compiled modules by content, so identical snapshots are cheap. A finished build reports `ok`, `sorry_count`, and `diagnostics`; failures arrive as isError results with a stable `code`. Tool descriptions give the exact arguments and result shapes."""
+
+
 class MinervaTools:
     """MCP tool surface. Each method is registered by reference on the server."""
 
@@ -123,30 +131,57 @@ class MinervaServer:
             "minerva",
             version="0.1.0",
             description="Stateless Lean 4 compile service",
+            instructions=SERVER_INSTRUCTIONS,
         )
         self._mcp.add_tool(
             tools.environment,
             name="environment",
-            description="Return the fixed Lean environment and its limits.",
+            description=(
+                "Return the fixed Lean 4 environment this server compiles in: "
+                "lean_version, the preset packages whose modules you may import, "
+                "request limits, and environment_id. Call it once before "
+                "compiling to learn what a snapshot may import and whether it "
+                "fits the limits."
+            ),
         )
         self._mcp.add_tool(
             tools.compile,
             name="compile",
             description=(
-                "Compile a snapshot of source files, submitted either as an inline "
-                "manifest or as a gzip+base64 archive, in an isolated build and "
-                "return structured diagnostics."
+                "Compile a Lean 4 snapshot in the server's fixed environment and "
+                "return structured diagnostics. Submit one of snapshot.files "
+                "({path, content} entries, or {path, sha256} for content already "
+                "in the shared store) or snapshot.archive (gzip+base64 of that "
+                "JSON array); include every local module the snapshot imports. "
+                "roots is optional: module names or .lean paths, inferred from "
+                "imports when omitted. compile waits up to wait_ms milliseconds "
+                "(default 3000) and returns the finished result (status 'done' "
+                "with ok, sorry_count, diagnostics, dropped), status 'running' "
+                "with a build_id to poll via get_build, or status 'need_content' "
+                "with the paths to resubmit with content."
             ),
         )
         self._mcp.add_tool(
             tools.get_build,
             name="get_build",
-            description="Return the status and, once finished, the result of a build.",
+            description=(
+                "Return the status and result of a build started by compile. "
+                "Poll with its build_id until the status is no longer 'running': "
+                "a finished build returns the same 'done' payload as compile. A "
+                "cancelled build is an isError result with code build_cancelled; "
+                "an unknown id is an isError result with code build_not_found."
+            ),
         )
         self._mcp.add_tool(
             tools.cancel_build,
             name="cancel_build",
-            description="Stop a running or queued build. Unknown and finished builds report not_found.",
+            description=(
+                "Stop a queued or running build started by compile. Returns "
+                "{'status': 'cancelled'} when this call stopped it, or "
+                "{'status': 'not_found'} when the id is unknown, already "
+                "finished, or already cancelled. A cancelled build keeps its "
+                "record and has no result."
+            ),
         )
 
     def asgi_app(self) -> ASGIApp:
