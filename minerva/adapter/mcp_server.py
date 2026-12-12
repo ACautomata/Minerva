@@ -1,4 +1,5 @@
 import json
+from datetime import timedelta
 from typing import Any
 
 from mcp.server import MCPServer
@@ -15,7 +16,10 @@ from minerva.application.build.use_case import CompileModules, CompileSnapshot
 from minerva.application.cache.use_case import ModuleCache
 from minerva.application.environment.model import Limits
 from minerva.application.environment.repository import EnvironmentRepository
-from minerva.application.environment.use_case import ResolveEnvironment
+from minerva.application.environment.use_case import (
+    ReclaimStaleEnvironments,
+    ResolveEnvironment,
+)
 from minerva.application.graph.use_case import PlanBuild
 from minerva.application.snapshot.archive import ArchiveDecoder
 from minerva.application.snapshot.model import SnapshotError
@@ -68,8 +72,12 @@ class MinervaServer:
         )
         # Resolve eagerly: a host that does not match the declared manifest must
         # fail at startup, not on the first client's environment() call.
-        environment.current()
-        module_cache = ModuleCache(FileOleanStore(settings.cache_dir))
+        current_environment = environment.current()
+        oleans = FileOleanStore(settings.cache_dir)
+        ReclaimStaleEnvironments(
+            oleans, timedelta(days=settings.environment_retention_days)
+        ).reclaim(current_environment.environment_id)
+        module_cache = ModuleCache(oleans)
         build = CompileSnapshot(
             environment=environment,
             sandbox=SandboxFactory.from_settings(settings),

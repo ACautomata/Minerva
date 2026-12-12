@@ -1,3 +1,5 @@
+import time
+from datetime import timedelta
 from pathlib import Path
 
 from minerva.application.environment.model import (
@@ -6,7 +8,10 @@ from minerva.application.environment.model import (
     EnvironmentUnavailable,
     LeanPackage,
 )
-from minerva.application.environment.repository import EnvironmentProbe
+from minerva.application.environment.repository import (
+    EnvironmentProbe,
+    OleanEnvironmentStore,
+)
 
 
 class ResolveEnvironment:
@@ -60,3 +65,36 @@ class ResolveEnvironment:
                 "the declared environment is missing module roots under "
                 f"{olean_directory}: " + ", ".join(missing)
             )
+
+
+class ReclaimStaleEnvironments:
+    """Delete cached olean trees of environments this process no longer serves.
+
+    The process serves exactly one environment, but the shared cache keeps the
+    trees of every environment that ran here before (and on other replicas).
+    A tree is reclaimed once its newest modification is older than the
+    retention period, so an upgrade leaves the old environment's cache intact
+    for a grace window and then frees the space.
+
+    The served environment is never reclaimed, and running the job repeatedly
+    is a no-op once stale trees are gone.
+    """
+
+    def __init__(self, store: OleanEnvironmentStore, retention: timedelta) -> None:
+        self._store = store
+        self._retention = retention
+
+    def reclaim(
+        self, environment_id: str, now: float | None = None
+    ) -> tuple[str, ...]:
+        cutoff = (time.time() if now is None else now) - self._retention.total_seconds()
+        reclaimed: list[str] = []
+        for known in self._store.environment_ids():
+            if known == environment_id:
+                continue
+            newest = self._store.newest_modification(known)
+            if newest is not None and newest >= cutoff:
+                continue
+            self._store.remove_environment(known)
+            reclaimed.append(known)
+        return tuple(reclaimed)
