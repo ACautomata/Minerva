@@ -48,7 +48,7 @@ the environment.
 A process serves one environment, but the shared olean cache keeps the trees of
 every environment that has run there. At startup the server reclaims each
 non-current environment tree whose newest modification is older than
-`MINERVA_ENVIRONMENT_RETENTION_DAYS` (default 7). The job is idempotent and
+`MINERVA_ENVIRONMENT_RETENTION_DAYS` (default 7). The reclamation is idempotent and
 never removes the served environment.
 
 Client manifests stay valid across an upgrade: source hashes are

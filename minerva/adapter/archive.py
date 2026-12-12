@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from minerva.application.environment.model import Limits
-from minerva.application.snapshot.model import SnapshotError
+from minerva.application.error import DomainError
 
 ARCHIVE_ENCODING = "gzip+base64"
 GZIP_WINDOW = zlib.MAX_WBITS | 16
@@ -42,19 +42,19 @@ class GzipBase64ArchiveReader:
 
     def _compressed(self, archive: object) -> bytes:
         if not isinstance(archive, Mapping):
-            raise SnapshotError("archive_invalid", "archive must be an object")
+            raise DomainError("archive_invalid", "archive must be an object")
         if archive.get("encoding") != ARCHIVE_ENCODING:
-            raise SnapshotError(
+            raise DomainError(
                 "archive_invalid",
                 f"archive encoding must be {ARCHIVE_ENCODING!r}",
             )
         data = archive.get("data")
         if not isinstance(data, str):
-            raise SnapshotError("archive_invalid", "archive data must be a base64 string")
+            raise DomainError("archive_invalid", "archive data must be a base64 string")
         try:
             return base64.b64decode(data, validate=True)
         except (binascii.Error, ValueError) as error:
-            raise SnapshotError("archive_invalid", "archive data is not valid base64") from error
+            raise DomainError("archive_invalid", "archive data is not valid base64") from error
 
     def _inflate(self, compressed: bytes) -> bytes:
         inflater = zlib.decompressobj(GZIP_WINDOW)
@@ -71,27 +71,27 @@ class GzipBase64ArchiveReader:
                 self._enforce_limits(raw, consumed, inflater)
             raw += inflater.flush()
         except zlib.error as error:
-            raise SnapshotError("archive_invalid", "archive data is not valid gzip") from error
+            raise DomainError("archive_invalid", "archive data is not valid gzip") from error
         self._enforce_limits(raw, consumed, inflater)
         if not inflater.eof or inflater.unused_data:
-            raise SnapshotError("archive_invalid", "archive is not a complete gzip stream")
+            raise DomainError("archive_invalid", "archive is not a complete gzip stream")
         return bytes(raw)
 
     def _enforce_limits(
         self, raw: bytearray, consumed: int, inflater: Any
     ) -> None:
         if len(raw) > self._limits.max_source_bytes:
-            raise SnapshotError(
+            raise DomainError(
                 "input_too_large",
                 f"archive expands beyond {self._limits.max_source_bytes} bytes",
             )
         if inflater.unconsumed_tail:
-            raise SnapshotError(
+            raise DomainError(
                 "input_too_large",
                 f"archive expands beyond {self._limits.max_source_bytes} bytes",
             )
         if consumed and len(raw) > consumed * self._limits.max_compression_ratio:
-            raise SnapshotError(
+            raise DomainError(
                 "input_too_large",
                 f"archive exceeds the compression ratio limit of "
                 f"{self._limits.max_compression_ratio}:1",
@@ -101,11 +101,11 @@ class GzipBase64ArchiveReader:
         try:
             manifest = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
-            raise SnapshotError("archive_invalid", "archive payload is not valid JSON") from error
+            raise DomainError("archive_invalid", "archive payload is not valid JSON") from error
         if not isinstance(manifest, list):
-            raise SnapshotError("archive_invalid", "archive payload must be a JSON array")
+            raise DomainError("archive_invalid", "archive payload must be a JSON array")
         if len(manifest) > self._limits.max_files:
-            raise SnapshotError(
+            raise DomainError(
                 "too_many_files",
                 f"archive holds {len(manifest)} files, more than the limit of "
                 f"{self._limits.max_files}",

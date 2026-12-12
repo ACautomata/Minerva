@@ -124,18 +124,6 @@ class BuildRecord:
         )
 
 
-class BuildError(Exception):
-    """A rejected build operation, carrying a stable protocol error code."""
-
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
-        self.message = message
-
-    def to_dict(self) -> dict[str, str]:
-        return {"status": "error", "code": self.code, "message": self.message}
-
-
 class BuildCancellation:
     """A cooperative cancel signal shared by the caller and the worker thread.
 

@@ -1,8 +1,7 @@
 import json
-import os
-import tempfile
 from pathlib import Path
 
+from minerva.adapter.atomic_file import AtomicFileWriter
 from minerva.application.build.model import BuildRecord
 
 SHA256_HEX_LENGTH = 64
@@ -12,31 +11,21 @@ HEX_DIGITS = frozenset("0123456789abcdef")
 class FileBuildRecordStore:
     """Build records on the shared cache filesystem.
 
-    Layout: ``<cache>/builds/<build_id[:2]>/<build_id>.json``. A record is
-    written to a temporary name in the destination directory and renamed into
-    place, which is atomic on POSIX, so a replica reading a record another
-    replica is writing never observes a half-written file. The record is
-    content-addressed by the derived build id, not by connection or process,
-    which is what lets any replica answer ``get_build``.
+    Layout: ``<cache>/builds/<build_id[:2]>/<build_id>.json``. Records are
+    written atomically, so a replica reading a record another replica is
+    writing never observes a half-written file. The record is content-addressed
+    by the derived build id, not by connection or process, which is what lets
+    any replica answer ``get_build``.
     """
 
-    def __init__(self, cache_dir: Path) -> None:
+    def __init__(self, cache_dir: Path, writer: AtomicFileWriter) -> None:
         self._root = cache_dir / "builds"
+        self._writer = writer
 
     def save(self, record: BuildRecord) -> None:
         path = self._path(record.build_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
         payload = json.dumps(record.to_dict(), ensure_ascii=False, sort_keys=True).encode("utf-8")
-        descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
-        try:
-            with os.fdopen(descriptor, "wb") as handle:
-                handle.write(payload)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, path)
-        except BaseException:
-            Path(temporary).unlink(missing_ok=True)
-            raise
+        self._writer.write(path, payload)
 
     def load(self, build_id: str) -> BuildRecord | None:
         try:

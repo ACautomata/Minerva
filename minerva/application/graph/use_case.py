@@ -2,8 +2,9 @@ import heapq
 from collections.abc import Mapping
 
 from minerva.application.environment.model import Environment
+from minerva.application.error import DomainError
 from minerva.application.graph.model import BuildPlan, ModuleNode
-from minerva.application.snapshot.model import Snapshot, SnapshotError
+from minerva.application.snapshot.model import Snapshot
 
 MODULE_SEPARATOR = "."
 
@@ -22,7 +23,7 @@ class PlanBuild:
         closure = self._closure(nodes, snapshot.roots)
         ordered = self._topological_order(nodes, closure)
         if len(ordered) != len(closure):
-            raise SnapshotError("import_cycle", "import cycle in the snapshot")
+            raise DomainError("import_cycle", "import cycle in the snapshot")
         return BuildPlan(files=tuple(nodes[module].source for module in ordered))
 
     def _module_graph(self, snapshot: Snapshot, environment_modules: frozenset[str]) -> dict[str, ModuleNode]:
@@ -34,7 +35,7 @@ class PlanBuild:
                 if imported in sources:
                     dependencies.append(imported)
                 elif not self._provided_by_environment(imported, environment_modules):
-                    raise SnapshotError(
+                    raise DomainError(
                         "import_not_found",
                         f"module {module!r} imports {imported!r}, which is neither in "
                         "this snapshot nor provided by the environment",
@@ -53,7 +54,7 @@ class PlanBuild:
         ordered = self._topological_order(nodes, frozenset(nodes))
         if len(ordered) != len(nodes):
             unresolved = sorted(set(nodes) - set(ordered))
-            raise SnapshotError(
+            raise DomainError(
                 "import_cycle",
                 "import cycle among: " + ", ".join(unresolved),
             )

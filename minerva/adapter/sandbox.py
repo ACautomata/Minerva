@@ -58,8 +58,8 @@ class TemporarySourceTree:
         if self._root is not None:
             shutil.rmtree(self._root, ignore_errors=True)
 
-    def hand_to(self, uid: int, gid: int) -> None:
-        """Give the tree to the unprivileged user that will run the compiler."""
+    def hand_ownership_to(self, uid: int, gid: int) -> None:
+        """Hand the tree's ownership to the unprivileged user that runs the compiler."""
         try:
             os.chown(self.root, uid, gid)
             for path in self.root.rglob("*"):
@@ -249,7 +249,7 @@ class LinuxSandbox:
     def _workspace(self, files: Sequence[SourceFile], limits: Limits):
         with TemporarySourceTree(files) as tree:
             if self._owner is not None:
-                tree.hand_to(*self._owner)
+                tree.hand_ownership_to(*self._owner)
             launcher = self._launcher
             if self._binds_workspace:
                 launcher = launcher + (
