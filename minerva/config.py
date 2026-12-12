@@ -21,6 +21,9 @@ class Settings:
     ``MINERVA_MAX_BUILD_SECONDS`` lowers the per-build wall clock (tests use a
     small value); ``MINERVA_MAX_CONCURRENT_BUILDS`` caps concurrency and
     ``MINERVA_SANDBOX_BACKEND`` selects ``auto``, ``linux`` or ``portable``.
+    ``MINERVA_MAX_FILES``, ``MINERVA_MAX_SOURCE_BYTES`` and
+    ``MINERVA_MAX_COMPRESSION_RATIO`` tune the snapshot-archive limits; the
+    ratio is the decompressed-to-compressed guard against transfer bombs.
     """
 
     token: str = DEFAULT_TOKEN
@@ -59,6 +62,20 @@ class Settings:
             port=int(os.environ.get("MINERVA_PORT", str(DEFAULT_PORT))),
             lean_bin=os.environ.get("MINERVA_LEAN_BIN", "lean"),
             limits=Limits(
+                max_files=int(
+                    os.environ.get("MINERVA_MAX_FILES", str(defaults.max_files))
+                ),
+                max_source_bytes=int(
+                    os.environ.get(
+                        "MINERVA_MAX_SOURCE_BYTES", str(defaults.max_source_bytes)
+                    )
+                ),
+                max_compression_ratio=int(
+                    os.environ.get(
+                        "MINERVA_MAX_COMPRESSION_RATIO",
+                        str(defaults.max_compression_ratio),
+                    )
+                ),
                 max_build_seconds=int(
                     os.environ.get("MINERVA_MAX_BUILD_SECONDS", str(defaults.max_build_seconds))
                 ),

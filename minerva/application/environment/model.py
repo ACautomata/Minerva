@@ -11,6 +11,9 @@ class Limits:
     max_call_bytes: int = 16 * 1024 * 1024
     max_build_seconds: int = 600
     max_build_memory_bytes: int = 4 * 1024 * 1024 * 1024
+    # Decompressed bytes a snapshot archive may produce per compressed byte.
+    # Not part of the public limits document: it is a transfer-bomb guard.
+    max_compression_ratio: int = 100
 
     def to_dict(self) -> dict[str, int]:
         return {

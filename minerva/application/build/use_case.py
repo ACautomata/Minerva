@@ -12,7 +12,8 @@ from minerva.application.build.repository import BuildSandbox, CompilerDriver
 from minerva.application.environment.model import Environment, Limits
 from minerva.application.environment.repository import EnvironmentRepository
 from minerva.application.graph.use_case import PlanBuild
-from minerva.application.snapshot.model import MissingContent, Snapshot, SourceFile
+from minerva.application.snapshot.archive import ArchiveDecoder
+from minerva.application.snapshot.model import MissingContent, Snapshot, SnapshotError, SourceFile
 from minerva.application.snapshot.repository import ContentStore
 from minerva.application.snapshot.use_case import SnapshotParser
 
@@ -54,6 +55,7 @@ class CompileSnapshot:
         snapshot: SnapshotParser,
         planner: PlanBuild,
         content: ContentStore,
+        archive: ArchiveDecoder,
         budget: DiagnosticBudget | None = None,
         max_concurrent_builds: int | None = None,
     ) -> None:
@@ -66,13 +68,14 @@ class CompileSnapshot:
         self._content = content
         self._budget = budget or DiagnosticBudget()
         self._slots = BuildSlots(max_concurrent_builds)
+        self._archive = archive
 
     def execute(
         self,
         arguments: Mapping[str, Any],
         roots: Sequence[str] | None,
     ) -> BuildResult | MissingContent:
-        snapshot = self._snapshot.parse(arguments, roots)
+        snapshot = self._snapshot.parse(self._snapshot_arguments(arguments), roots)
         self._remember_content(snapshot)
         resolved = self._resolve_content(snapshot)
         if isinstance(resolved, MissingContent):
@@ -81,6 +84,16 @@ class CompileSnapshot:
         environment = self._environment.current()
         with self._slots.lease():
             return self._compile(resolved, environment)
+
+    def _snapshot_arguments(self, arguments: Mapping[str, Any]) -> Mapping[str, Any]:
+        if not isinstance(arguments, Mapping) or "archive" not in arguments:
+            return arguments
+        if "files" in arguments:
+            raise SnapshotError(
+                "archive_invalid",
+                "snapshot must provide exactly one of files or archive",
+            )
+        return {"files": self._archive.decode(arguments["archive"], self._limits)}
 
     def _compile(self, snapshot: Snapshot, environment: Environment) -> BuildResult:
         deadline = time.monotonic() + self._limits.max_build_seconds

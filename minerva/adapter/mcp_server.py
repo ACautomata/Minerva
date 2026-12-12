@@ -14,6 +14,7 @@ from minerva.application.environment.model import Limits
 from minerva.application.environment.repository import EnvironmentRepository
 from minerva.application.environment.use_case import ResolveEnvironment
 from minerva.application.graph.use_case import PlanBuild
+from minerva.application.snapshot.archive import ArchiveDecoder
 from minerva.application.snapshot.model import SnapshotError
 from minerva.application.snapshot.use_case import SnapshotParser
 from minerva.config import Settings
@@ -67,6 +68,7 @@ class MinervaServer:
             snapshot=SnapshotParser(),
             planner=PlanBuild(),
             content=FileContentStore(settings.cache_dir),
+            archive=ArchiveDecoder(),
             max_concurrent_builds=settings.max_concurrent_builds,
         )
         tools = MinervaTools(environment, build, settings.limits)
@@ -84,7 +86,8 @@ class MinervaServer:
             tools.compile,
             name="compile",
             description=(
-                "Compile an inline snapshot of source files in an isolated build and "
+                "Compile a snapshot of source files, submitted either as an inline "
+                "manifest or as a gzip+base64 archive, in an isolated build and "
                 "return structured diagnostics."
             ),
         )
