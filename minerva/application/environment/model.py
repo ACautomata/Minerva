@@ -10,6 +10,7 @@ class Limits:
     max_source_bytes: int = 32 * 1024 * 1024
     max_call_bytes: int = 16 * 1024 * 1024
     max_build_seconds: int = 600
+    max_build_memory_bytes: int = 4 * 1024 * 1024 * 1024
 
     def to_dict(self) -> dict[str, int]:
         return {

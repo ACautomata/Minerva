@@ -1,10 +1,13 @@
 import json
 import os
 import re
+import resource
+import signal
 import subprocess
 from pathlib import Path
 
-from minerva.application.build.model import CompilerRun, RawDiagnostic
+from minerva.application.build.model import CompilerRun, RawDiagnostic, SandboxPolicy
+from minerva.application.build.repository import BuildWorkspace
 
 
 class LeanToolchain:
@@ -19,6 +22,7 @@ class LeanToolchain:
             capture_output=True,
             text=True,
             check=True,
+            start_new_session=True,
         )
         match = re.search(r"version\s+([^,\s)]+)", completed.stdout)
         if match is None:
@@ -31,12 +35,19 @@ class LeanToolchain:
             capture_output=True,
             text=True,
             check=True,
+            start_new_session=True,
         )
         return Path(completed.stdout.strip()) / "lib" / "lean"
 
 
 class LeanCompiler:
-    """Drive ``lean --json`` per source file in a prepared workspace."""
+    """Drive ``lean --json`` per source file in a prepared workspace.
+
+    Each invocation runs in its own process group (``start_new_session``) so a
+    wall-clock timeout can SIGKILL the compiler together with everything it
+    spawned, leaving no orphans. The sandbox policy supplies the launcher
+    (network namespace, uid), the memory/CPU rlimits, and the privilege drop.
+    """
 
     def __init__(self, lean_bin: str) -> None:
         self._lean_bin = lean_bin
@@ -44,27 +55,69 @@ class LeanCompiler:
     def compile(
         self,
         source_path: str,
-        workspace_root: Path,
+        workspace: BuildWorkspace,
         olean_directory: Path,
+        timeout_seconds: float,
     ) -> CompilerRun:
         environment = dict(os.environ)
         environment["LEAN_PATH"] = str(olean_directory)
-        completed = subprocess.run(
-            [self._lean_bin, "--json", source_path],
-            cwd=workspace_root,
+        command = [*workspace.policy.launcher, self._lean_bin, "--json", source_path]
+        process = subprocess.Popen(
+            command,
+            cwd=workspace.root,
             env=environment,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
             errors="replace",
+            start_new_session=True,
+            preexec_fn=self._preexec(workspace.policy),
         )
+        try:
+            stdout, _stderr = process.communicate(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            self._kill_process_group(process)
+            return CompilerRun(exit_code=-1, diagnostics=(), timed_out=True)
+
         diagnostics = [
             diagnostic
-            for line in completed.stdout.splitlines()
+            for line in stdout.splitlines()
             if line.strip()
             if (diagnostic := self._parse_diagnostic(line)) is not None
         ]
-        return CompilerRun(exit_code=completed.returncode, diagnostics=tuple(diagnostics))
+        return CompilerRun(exit_code=process.returncode, diagnostics=tuple(diagnostics))
+
+    def _kill_process_group(self, process: subprocess.Popen) -> None:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        process.communicate()
+
+    def _preexec(self, policy: SandboxPolicy):
+        def apply() -> None:
+            try:
+                resource.setrlimit(
+                    resource.RLIMIT_AS,
+                    (policy.max_memory_bytes, policy.max_memory_bytes),
+                )
+            except (ValueError, OSError):
+                # macOS rejects RLIMIT_AS; the Linux backend is where memory is enforced.
+                pass
+            try:
+                resource.setrlimit(
+                    resource.RLIMIT_CPU,
+                    (policy.max_cpu_seconds, policy.max_cpu_seconds + 1),
+                )
+            except (ValueError, OSError):
+                pass
+            if policy.run_as_uid is not None and policy.run_as_gid is not None:
+                os.setgroups([])
+                os.setgid(policy.run_as_gid)
+                os.setuid(policy.run_as_uid)
+
+        return apply
 
     def _parse_diagnostic(self, line: str) -> RawDiagnostic | None:
         try:

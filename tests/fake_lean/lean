@@ -5,14 +5,22 @@ Driven by MINERVA_FAKE_LEAN_SCRIPT (JSON) and MINERVA_FAKE_LEAN_LOG (JSONL).
 Compile invocations append one JSONL record to the call log; toolchain probes
 (--version / --print-prefix) do not, so assertions about compilation see only
 compilation work.
+
+A scripted response may also ask the fake compiler to sleep, spawn a child
+process, or probe a TCP endpoint. Those knobs let endpoint tests observe the
+sandbox's wall-clock, process-group, and network behaviour from the process
+boundary without reaching into server internals.
 """
 
 import hashlib
 import json
 import os
 import pathlib
+import socket
+import subprocess
 import sys
 import tempfile
+import time
 
 
 def load_script():
@@ -43,6 +51,16 @@ def response_for(script, source):
     return script.get("default", {"exit_code": 0, "diagnostics": []})
 
 
+def probe_network(target):
+    if not target:
+        return None
+    try:
+        with socket.create_connection((target["host"], int(target["port"])), timeout=1.0):
+            return True
+    except OSError:
+        return False
+
+
 def main(argv):
     script = load_script()
     if "--version" in argv:
@@ -66,6 +84,12 @@ def main(argv):
         content = pathlib.Path(source).read_bytes()
     except FileNotFoundError:
         content = b""
+
+    response = response_for(script, source)
+    child = None
+    if response.get("spawn_child"):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+
     append_call(
         {
             "argv": list(argv),
@@ -73,10 +97,19 @@ def main(argv):
             "content_sha256": hashlib.sha256(content).hexdigest(),
             "lean_path": os.environ.get("LEAN_PATH"),
             "cwd": os.getcwd(),
+            "pid": os.getpid(),
+            "pgid": os.getpgid(0),
+            "uid": os.getuid(),
+            "started_at": time.time(),
+            "child_pid": child.pid if child is not None else None,
+            "network_connected": probe_network(response.get("probe_network")),
         }
     )
 
-    response = response_for(script, source)
+    sleep_seconds = response.get("sleep_seconds")
+    if sleep_seconds:
+        time.sleep(float(sleep_seconds))
+
     diagnostics = response.get("diagnostics", [])
     for diagnostic in diagnostics:
         diagnostic.setdefault("fileName", source)
