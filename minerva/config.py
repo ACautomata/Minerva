@@ -39,6 +39,20 @@ class Settings:
             port=int(os.environ.get("MINERVA_PORT", str(DEFAULT_PORT))),
             lean_bin=os.environ.get("MINERVA_LEAN_BIN", "lean"),
             limits=Limits(
+                max_files=int(
+                    os.environ.get("MINERVA_MAX_FILES", str(defaults.max_files))
+                ),
+                max_source_bytes=int(
+                    os.environ.get(
+                        "MINERVA_MAX_SOURCE_BYTES", str(defaults.max_source_bytes)
+                    )
+                ),
+                max_compression_ratio=int(
+                    os.environ.get(
+                        "MINERVA_MAX_COMPRESSION_RATIO",
+                        str(defaults.max_compression_ratio),
+                    )
+                ),
                 max_build_seconds=int(
                     os.environ.get("MINERVA_MAX_BUILD_SECONDS", str(defaults.max_build_seconds))
                 ),

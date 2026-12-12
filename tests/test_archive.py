@@ -139,3 +139,66 @@ async def test_malformed_archives_are_rejected(server, fake_toolchain, submitted
     assert error["code"] == "archive_invalid"
     assert error["message"]
     assert fake_toolchain.calls() == []
+
+
+async def test_archive_with_too_many_files_is_rejected(start_server, fake_toolchain, monkeypatch):
+    monkeypatch.setenv("MINERVA_MAX_FILES", "2")
+    fake_toolchain.write_script()
+    server = start_server()
+    files = [{"path": f"File{index}.lean", "content": "def x := 1\n"} for index in range(3)]
+
+    async with server.mcp_client() as session:
+        error = await call_error(session, snapshot(files))
+
+    assert error["status"] == "error"
+    assert error["code"] == "too_many_files"
+    assert error["message"]
+    assert fake_toolchain.calls() == []
+
+
+async def test_archive_within_the_file_limit_is_accepted(start_server, fake_toolchain, monkeypatch):
+    monkeypatch.setenv("MINERVA_MAX_FILES", "2")
+    fake_toolchain.write_script()
+    server = start_server()
+    files = [{"path": f"File{index}.lean", "content": "def x := 1\n"} for index in range(2)]
+
+    async with server.mcp_client() as session:
+        result = await server.call_tool(session, "compile", snapshot(files))
+
+    assert result["status"] == "done"
+    assert len(fake_toolchain.calls()) == 2
+
+
+async def test_archive_expanding_beyond_the_source_limit_is_rejected(
+    start_server, fake_toolchain, monkeypatch
+):
+    monkeypatch.setenv("MINERVA_MAX_SOURCE_BYTES", "1024")
+    monkeypatch.setenv("MINERVA_MAX_COMPRESSION_RATIO", "100000")
+    fake_toolchain.write_script()
+    server = start_server()
+    files = [{"path": "Main.lean", "content": "a" * 4096}]
+
+    async with server.mcp_client() as session:
+        error = await call_error(session, snapshot(files))
+
+    assert error["status"] == "error"
+    assert error["code"] == "input_too_large"
+    assert error["message"]
+    assert fake_toolchain.calls() == []
+
+
+async def test_archive_exceeding_the_compression_ratio_is_rejected(
+    start_server, fake_toolchain, monkeypatch
+):
+    monkeypatch.setenv("MINERVA_MAX_COMPRESSION_RATIO", "10")
+    fake_toolchain.write_script()
+    server = start_server()
+    files = [{"path": "Main.lean", "content": "a" * 4096}]
+
+    async with server.mcp_client() as session:
+        error = await call_error(session, snapshot(files))
+
+    assert error["status"] == "error"
+    assert error["code"] == "input_too_large"
+    assert error["message"]
+    assert fake_toolchain.calls() == []

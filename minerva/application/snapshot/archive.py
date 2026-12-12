@@ -10,6 +10,7 @@ from minerva.application.snapshot.model import SnapshotError
 
 ARCHIVE_ENCODING = "gzip+base64"
 GZIP_WINDOW = zlib.MAX_WBITS | 16
+COMPRESSED_CHUNK_BYTES = 4096
 
 
 class ArchiveDecoder:
@@ -22,12 +23,19 @@ class ArchiveDecoder:
     Every malformed archive - unknown encoding, wrong shape, bad base64, bad or
     truncated gzip, payload that is not a JSON array - is reported as
     ``archive_invalid``.
+
+    Limits are enforced on the stream itself, never after the whole payload has
+    been materialised. Inflation stops at ``max_source_bytes + 1`` bytes, so a
+    decompression bomb is rejected before it can grow. Expansion beyond
+    ``max_compression_ratio`` decompressed bytes per compressed byte is a size
+    problem and is reported as ``input_too_large``, the same code as exceeding
+    ``max_source_bytes``.
     """
 
     def decode(self, archive: Any, limits: Limits) -> list[Any]:
         compressed = self._compressed(archive)
-        raw = self._inflate(compressed)
-        return self._manifest(raw)
+        raw = self._inflate(compressed, limits)
+        return self._manifest(raw, limits)
 
     def _compressed(self, archive: Any) -> bytes:
         if not isinstance(archive, Mapping):
@@ -45,21 +53,56 @@ class ArchiveDecoder:
         except (binascii.Error, ValueError) as error:
             raise SnapshotError("archive_invalid", "archive data is not valid base64") from error
 
-    def _inflate(self, compressed: bytes) -> bytes:
+    def _inflate(self, compressed: bytes, limits: Limits) -> bytes:
         inflater = zlib.decompressobj(GZIP_WINDOW)
+        raw = bytearray()
+        consumed = 0
         try:
-            raw = inflater.decompress(compressed) + inflater.flush()
+            for position in range(0, len(compressed), COMPRESSED_CHUNK_BYTES):
+                chunk = compressed[position : position + COMPRESSED_CHUNK_BYTES]
+                output = inflater.decompress(chunk, limits.max_source_bytes - len(raw) + 1)
+                raw += output
+                consumed += len(chunk) - len(inflater.unconsumed_tail)
+                self._enforce_limits(raw, consumed, inflater, limits)
+            raw += inflater.flush()
         except zlib.error as error:
             raise SnapshotError("archive_invalid", "archive data is not valid gzip") from error
+        self._enforce_limits(raw, consumed, inflater, limits)
         if not inflater.eof or inflater.unused_data:
             raise SnapshotError("archive_invalid", "archive is not a complete gzip stream")
-        return raw
+        return bytes(raw)
 
-    def _manifest(self, raw: bytes) -> list[Any]:
+    def _enforce_limits(
+        self, raw: bytearray, consumed: int, inflater: Any, limits: Limits
+    ) -> None:
+        if len(raw) > limits.max_source_bytes:
+            raise SnapshotError(
+                "input_too_large",
+                f"archive expands beyond {limits.max_source_bytes} bytes",
+            )
+        if inflater.unconsumed_tail:
+            raise SnapshotError(
+                "input_too_large",
+                f"archive expands beyond {limits.max_source_bytes} bytes",
+            )
+        if consumed and len(raw) > consumed * limits.max_compression_ratio:
+            raise SnapshotError(
+                "input_too_large",
+                f"archive exceeds the compression ratio limit of "
+                f"{limits.max_compression_ratio}:1",
+            )
+
+    def _manifest(self, raw: bytes, limits: Limits) -> list[Any]:
         try:
             manifest = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
             raise SnapshotError("archive_invalid", "archive payload is not valid JSON") from error
         if not isinstance(manifest, list):
             raise SnapshotError("archive_invalid", "archive payload must be a JSON array")
+        if len(manifest) > limits.max_files:
+            raise SnapshotError(
+                "too_many_files",
+                f"archive holds {len(manifest)} files, more than the limit of "
+                f"{limits.max_files}",
+            )
         return manifest
