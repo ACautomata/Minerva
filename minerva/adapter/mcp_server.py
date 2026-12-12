@@ -1,4 +1,5 @@
 import json
+from datetime import timedelta
 from typing import Any
 
 from mcp.server import MCPServer
@@ -7,6 +8,7 @@ from starlette.types import ASGIApp
 
 from minerva.adapter.auth import BearerAuthMiddleware, MCPTransportMiddleware
 from minerva.adapter.content_store import FileContentStore
+from minerva.adapter.environment_manifest import EnvironmentManifestFile
 from minerva.adapter.lean_compiler import LeanCompiler, LeanToolchain
 from minerva.adapter.olean_store import FileOleanStore
 from minerva.adapter.sandbox import SandboxFactory
@@ -14,7 +16,10 @@ from minerva.application.build.use_case import CompileModules, CompileSnapshot
 from minerva.application.cache.use_case import ModuleCache
 from minerva.application.environment.model import Limits
 from minerva.application.environment.repository import EnvironmentRepository
-from minerva.application.environment.use_case import ResolveEnvironment
+from minerva.application.environment.use_case import (
+    ReclaimStaleEnvironments,
+    ResolveEnvironment,
+)
 from minerva.application.graph.use_case import PlanBuild
 from minerva.application.snapshot.archive import ArchiveDecoder
 from minerva.application.snapshot.model import SnapshotError
@@ -61,8 +66,18 @@ class MinervaTools:
 class MinervaServer:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
-        environment = ResolveEnvironment(LeanToolchain(settings.lean_bin))
-        module_cache = ModuleCache(FileOleanStore(settings.cache_dir))
+        environment = ResolveEnvironment(
+            LeanToolchain(settings.lean_bin),
+            EnvironmentManifestFile(settings.environment_manifest).load(),
+        )
+        # Resolve eagerly: a host that does not match the declared manifest must
+        # fail at startup, not on the first client's environment() call.
+        current_environment = environment.current()
+        oleans = FileOleanStore(settings.cache_dir)
+        ReclaimStaleEnvironments(
+            oleans, timedelta(days=settings.environment_retention_days)
+        ).reclaim(current_environment.environment_id)
+        module_cache = ModuleCache(oleans)
         build = CompileSnapshot(
             environment=environment,
             sandbox=SandboxFactory.from_settings(settings),

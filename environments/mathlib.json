@@ -1,0 +1,13 @@
+{
+  "toolchain": {
+    "name": "lean",
+    "module_roots": ["Init", "Std", "Lean", "Lake"]
+  },
+  "packages": [
+    {
+      "name": "mathlib",
+      "version": "v4.36.0",
+      "module_roots": ["Mathlib"]
+    }
+  ]
+}

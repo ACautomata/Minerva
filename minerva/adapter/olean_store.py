@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
@@ -91,7 +92,41 @@ class FileOleanStore:
         return self._root / environment_id / key[:2] / f"{key}{suffix}"
 
     def _require_digest(self, value: str) -> None:
-        if len(value) != SHA256_HEX_LENGTH or any(
-            character not in HEX_DIGITS for character in value
-        ):
+        if not self._is_digest(value):
             raise ValueError(f"not a sha256 digest: {value!r}")
+
+    def _is_digest(self, value: str) -> bool:
+        return len(value) == SHA256_HEX_LENGTH and all(
+            character in HEX_DIGITS for character in value
+        )
+
+    def environment_ids(self) -> tuple[str, ...]:
+        """Every environment tree the shared cache currently holds."""
+        if not self._root.is_dir():
+            return ()
+        return tuple(
+            sorted(
+                entry.name
+                for entry in self._root.iterdir()
+                if entry.is_dir() and self._is_digest(entry.name)
+            )
+        )
+
+    def newest_modification(self, environment_id: str) -> float | None:
+        """The most recent modification anywhere in one environment's tree."""
+        self._require_digest(environment_id)
+        directory = self._root / environment_id
+        if not directory.is_dir():
+            return None
+        newest: float | None = None
+        for path in (directory, *directory.rglob("*")):
+            try:
+                modified = path.stat().st_mtime
+            except FileNotFoundError:
+                continue
+            newest = modified if newest is None else max(newest, modified)
+        return newest
+
+    def remove_environment(self, environment_id: str) -> None:
+        self._require_digest(environment_id)
+        shutil.rmtree(self._root / environment_id, ignore_errors=True)
