@@ -2,12 +2,18 @@ import base64
 import gzip
 import json
 
+import pytest
+
 LIB_SOURCE = "import Std\n\ndef lib : Nat := 1\n"
 MAIN_SOURCE = "import Lib\n\ndef main : Nat := lib\n"
 
 
 def encode_payload(raw: bytes) -> str:
     return base64.b64encode(gzip.compress(raw)).decode("ascii")
+
+
+def raw_archive(compressed: bytes, encoding="gzip+base64"):
+    return {"encoding": encoding, "data": base64.b64encode(compressed).decode("ascii")}
 
 
 def archive(files):
@@ -80,5 +86,56 @@ async def test_path_validation_still_applies_inside_the_archive(server, fake_too
 
     assert error["status"] == "error"
     assert error["code"] == "path_invalid"
+    assert error["message"]
+    assert fake_toolchain.calls() == []
+
+
+MANIFEST = [{"path": "Main.lean", "content": MAIN_SOURCE}]
+
+
+@pytest.mark.parametrize(
+    "submitted",
+    [
+        pytest.param(
+            {"encoding": "zstd+base64", "data": encode_payload(b"[]")},
+            id="unknown-encoding",
+        ),
+        pytest.param({"data": encode_payload(b"[]")}, id="missing-encoding"),
+        pytest.param({"encoding": "gzip+base64", "data": 12}, id="non-text-data"),
+        pytest.param(["gzip+base64"], id="archive-is-not-an-object"),
+        pytest.param(
+            {"encoding": "gzip+base64", "data": "%%% not base64 %%%"},
+            id="invalid-base64",
+        ),
+        pytest.param(
+            raw_archive(b"this is not a gzip stream"),
+            id="invalid-gzip",
+        ),
+        pytest.param(
+            raw_archive(b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03garbage"),
+            id="truncated-gzip",
+        ),
+        pytest.param(
+            {"encoding": "gzip+base64", "data": encode_payload(b"not json")},
+            id="invalid-json",
+        ),
+        pytest.param(
+            {"encoding": "gzip+base64", "data": encode_payload(b'{"files": []}')},
+            id="json-is-not-an-array",
+        ),
+        pytest.param(
+            {"files": MANIFEST, "archive": archive(MANIFEST)},
+            id="both-encodings",
+        ),
+    ],
+)
+async def test_malformed_archives_are_rejected(server, fake_toolchain, submitted):
+    fake_toolchain.write_script()
+
+    async with server.mcp_client() as session:
+        error = await call_error(session, {"snapshot": {"archive": submitted}})
+
+    assert error["status"] == "error"
+    assert error["code"] == "archive_invalid"
     assert error["message"]
     assert fake_toolchain.calls() == []
