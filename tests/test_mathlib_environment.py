@@ -17,27 +17,25 @@ import shutil
 
 import pytest
 
-from minerva.config import Settings
-
 pytestmark = pytest.mark.mathlib
 
 SOURCE = "import Mathlib\n\ndef smoke : Nat := 1 + 1\n"
+DEFAULT_TOKEN = "dev-token"
 
 
-def mathlib_settings():
+def configured_token():
     if os.environ.get("MINERVA_MATHLIB_SMOKE") != "1":
         pytest.skip("set MINERVA_MATHLIB_SMOKE=1 to run against a Mathlib environment")
     if not os.environ.get("MINERVA_ENVIRONMENT_MANIFEST"):
         pytest.skip("MINERVA_ENVIRONMENT_MANIFEST must point at a Mathlib manifest")
-    settings = Settings.from_environment()
-    if shutil.which(settings.lean_bin) is None:
-        pytest.skip(f"the configured Lean binary is not on PATH: {settings.lean_bin}")
-    return settings
+    lean_bin = os.environ.get("MINERVA_LEAN_BIN", "lean")
+    if shutil.which(lean_bin) is None:
+        pytest.skip(f"the configured Lean binary is not on PATH: {lean_bin}")
+    return os.environ.get("MINERVA_TOKEN", DEFAULT_TOKEN)
 
 
 async def test_import_mathlib_compiles_in_a_full_environment(start_server):
-    settings = mathlib_settings()
-    server = start_server(token=settings.token)
+    server = start_server(token=configured_token())
 
     async with server.mcp_client() as session:
         environment = await server.call_tool(session, "environment", {})
