@@ -283,7 +283,7 @@ class CompileSnapshot:
         if missing:
             return MissingContent(paths=tuple(missing))
         resolved = Snapshot(files=tuple(files), roots=snapshot.roots)
-        return self._snapshot.with_resolved_roots(resolved)
+        return self._snapshot.resolve(resolved)
 
 
 class BuildIdentity:

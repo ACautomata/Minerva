@@ -18,8 +18,8 @@ class SnapshotParser:
     """Validate a manifest and derive its Lean modules.
 
     Roots may be module names (``Foo.Bar``) or source paths (``foo/Bar.lean``).
-    Omitting ``roots`` defers inference until :meth:`with_resolved_roots` is
-    called, after every file's content (and therefore its imports) is known.
+    Omitting ``roots`` defers inference until :meth:`resolve` is called, after
+    every file's content (and therefore its imports) is known.
 
     Every snapshot encoding -- inline files or a decoded archive -- reaches the
     snapshot through this parser, so the file-count and source-byte limits are
@@ -63,8 +63,23 @@ class SnapshotParser:
         """Attach bytes fetched from the content store and parse their imports."""
         return replace(source, content=content, imports=self._parse_imports(content))
 
-    def with_resolved_roots(self, snapshot: Snapshot) -> Snapshot:
-        """Fill in inferred roots once every file's imports are attached."""
+    def resolve(self, snapshot: Snapshot) -> Snapshot:
+        """Settle inferred roots and enforce the byte limit on the whole snapshot.
+
+        Content may have arrived across several upload rounds, each of which fit
+        the limit on its own; the sum is only known here, once every digest has
+        been resolved.
+        """
+        source_bytes = sum(
+            len(source.content.encode("utf-8"))
+            for source in snapshot.files
+            if source.content is not None
+        )
+        if source_bytes > self._limits.max_source_bytes:
+            raise DomainError(
+                "input_too_large",
+                f"snapshot exceeds {self._limits.max_source_bytes} source bytes",
+            )
         if snapshot.roots is not None:
             return snapshot
         imported = {name for source in snapshot.files for name in source.imports}

@@ -200,3 +200,40 @@ async def test_digest_only_round_trip_keeps_the_inferred_build_id(server, fake_t
     assert uploaded["status"] == "done"
     assert uploaded["build_id"] == inline["build_id"]
     assert uploaded["diagnostics"] == inline["diagnostics"]
+
+
+async def test_chunked_uploads_cannot_exceed_the_source_limit_in_total(
+    start_server, fake_toolchain, monkeypatch
+):
+    """Each round fits the limit; the resolved snapshot is what must fit."""
+    monkeypatch.setenv("MINERVA_MAX_SOURCE_BYTES", "64")
+    fake_toolchain.write_script()
+    server = start_server()
+    first = "a" * 40
+    second = "b" * 40
+
+    def round_with(content_path, content):
+        files = [
+            {"path": "Lib.lean", "sha256": digest(first)},
+            {"path": "Main.lean", "sha256": digest(second)},
+        ]
+        for entry in files:
+            if entry["path"] == content_path:
+                entry["content"] = content
+        return {"snapshot": {"files": files}}
+
+    async with server.mcp_client() as session:
+        first_round = await server.call_tool(
+            session, "compile", round_with("Lib.lean", first)
+        )
+        assert first_round == {"status": "need_content", "missing": ["Main.lean"]}
+
+        result = await session.call_tool(
+            "compile", round_with("Main.lean", second)
+        )
+
+    assert result.is_error
+    error = json.loads(result.content[0].text)
+    assert error["status"] == "error"
+    assert error["code"] == "input_too_large"
+    assert fake_toolchain.calls() == []
