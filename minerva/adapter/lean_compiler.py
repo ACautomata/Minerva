@@ -75,6 +75,12 @@ class LeanCompiler:
     privilege drop. The wait loop re-checks cancellation between short polls,
     so a cancel reaches the child promptly rather than at the next module
     boundary.
+
+    ``lean --json`` only writes an olean when asked: without ``-o`` the module
+    is checked but no artifact appears, so downstream ``import``s would fail
+    and the shared cache would stay empty. The driver therefore names the
+    module's own olean path inside the workspace, which is also where
+    :class:`CompileModules` looks for it.
     """
 
     POLL_SECONDS = 0.05
@@ -97,7 +103,14 @@ class LeanCompiler:
         environment["LEAN_PATH"] = os.pathsep.join(
             (str(workspace.root), str(olean_directory))
         )
-        command = [*workspace.policy.launcher, self._lean_bin, "--json", source_path]
+        command = [
+            *workspace.policy.launcher,
+            self._lean_bin,
+            "--json",
+            source_path,
+            "-o",
+            str(Path(source_path).with_suffix(".olean")),
+        ]
         process = subprocess.Popen(
             command,
             cwd=workspace.root,
