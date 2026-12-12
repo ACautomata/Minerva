@@ -10,10 +10,10 @@ from pathlib import Path
 from minerva.application.build.model import (
     BuildCancellation,
     CompilerRun,
-    RawDiagnostic,
     SandboxPolicy,
 )
 from minerva.application.build.repository import BuildWorkspace
+from minerva.application.diagnostics.model import RawDiagnostic
 
 
 class LeanToolchain:

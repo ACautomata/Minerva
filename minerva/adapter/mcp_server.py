@@ -6,6 +6,7 @@ from mcp.server import MCPServer
 from mcp.types import CallToolResult, TextContent
 from starlette.types import ASGIApp
 
+from minerva.adapter.archive import GzipBase64ArchiveReader
 from minerva.adapter.auth import BearerAuthMiddleware, MCPTransportMiddleware
 from minerva.adapter.build_record_store import FileBuildRecordStore
 from minerva.adapter.content_store import FileContentStore
@@ -23,7 +24,6 @@ from minerva.application.environment.use_case import (
     ResolveEnvironment,
 )
 from minerva.application.graph.use_case import PlanBuild
-from minerva.application.snapshot.archive import ArchiveDecoder
 from minerva.application.snapshot.model import SnapshotError
 from minerva.application.snapshot.use_case import SnapshotParser
 from minerva.config import Settings
@@ -102,7 +102,7 @@ class MinervaServer:
             snapshot=SnapshotParser(settings.limits),
             planner=PlanBuild(),
             content=FileContentStore(settings.cache_dir),
-            archive=ArchiveDecoder(),
+            archive=GzipBase64ArchiveReader(settings.limits),
             max_concurrent_builds=settings.max_concurrent_builds,
         )
         tools = MinervaTools(

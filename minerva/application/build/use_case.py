@@ -15,10 +15,9 @@ from minerva.application.build.model import (
     BuildRecord,
     BuildResult,
     BuildState,
-    Diagnostic,
-    DiagnosticBudget,
     ModuleCompilation,
 )
+from minerva.application.diagnostics.model import Diagnostic, DiagnosticBudget
 from minerva.application.build.repository import (
     BuildRecordStore,
     BuildSandbox,
@@ -30,9 +29,8 @@ from minerva.application.environment.model import Environment, Limits
 from minerva.application.environment.repository import EnvironmentRepository
 from minerva.application.graph.model import BuildPlan
 from minerva.application.graph.use_case import PlanBuild
-from minerva.application.snapshot.archive import ArchiveDecoder
 from minerva.application.snapshot.model import MissingContent, Snapshot, SnapshotError, SourceFile
-from minerva.application.snapshot.repository import ContentStore
+from minerva.application.snapshot.repository import ArchiveReader, ContentStore
 from minerva.application.snapshot.use_case import SnapshotParser
 
 
@@ -181,7 +179,7 @@ class CompileSnapshot:
         snapshot: SnapshotParser,
         planner: PlanBuild,
         content: ContentStore,
-        archive: ArchiveDecoder,
+        archive: ArchiveReader,
         budget: DiagnosticBudget | None = None,
         max_concurrent_builds: int | None = None,
     ) -> None:
@@ -234,7 +232,7 @@ class CompileSnapshot:
                 "archive_invalid",
                 "snapshot must provide exactly one of files or archive",
             )
-        return {"files": self._archive.decode(arguments["archive"], self._limits)}
+        return {"files": self._archive.read(arguments["archive"])}
 
     def _compile(
         self,

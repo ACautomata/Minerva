@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from typing import Protocol
 
-from minerva.application.build.model import Diagnostic
+from minerva.application.diagnostics.model import Diagnostic
 from minerva.application.cache.model import CachedModule
 
 

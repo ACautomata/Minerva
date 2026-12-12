@@ -5,8 +5,8 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-from minerva.application.build.model import Diagnostic
 from minerva.application.cache.model import CachedModule
+from minerva.application.diagnostics.model import Diagnostic
 
 SHA256_HEX_LENGTH = 64
 HEX_DIGITS = frozenset("0123456789abcdef")

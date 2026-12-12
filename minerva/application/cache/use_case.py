@@ -2,7 +2,7 @@ import json
 from collections.abc import Mapping, Sequence
 from hashlib import sha256
 
-from minerva.application.build.model import Diagnostic
+from minerva.application.diagnostics.model import Diagnostic
 from minerva.application.cache.model import CachedModule, ModuleKey, ModuleKeys
 from minerva.application.cache.repository import OleanCache
 from minerva.application.environment.model import Environment
