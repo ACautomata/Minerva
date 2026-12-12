@@ -24,3 +24,19 @@ async def test_environment_id_is_stable_for_one_toolchain(server, fake_toolchain
         second = await server.call_tool(session, "environment", {})
 
     assert first["environment_id"] == second["environment_id"]
+
+
+async def test_environment_id_is_derived_from_the_toolchain(start_server, fake_toolchain):
+    fake_toolchain.write_script(version="4.36.0")
+    old_server = start_server()
+    async with old_server.mcp_client() as session:
+        old_environment = await old_server.call_tool(session, "environment", {})
+
+    fake_toolchain.write_script(version="4.35.0")
+    new_server = start_server()
+    async with new_server.mcp_client() as session:
+        new_environment = await new_server.call_tool(session, "environment", {})
+
+    assert old_environment["lean_version"] == "4.36.0"
+    assert new_environment["lean_version"] == "4.35.0"
+    assert old_environment["environment_id"] != new_environment["environment_id"]

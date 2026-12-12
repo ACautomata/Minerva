@@ -3,18 +3,22 @@ from typing import Any
 from mcp.server import MCPServer
 
 from minerva.adapter.auth import BearerAuthMiddleware, MCPTransportMiddleware
-from minerva.adapter.lean_compiler import LeanToolchain
+from minerva.adapter.lean_compiler import LeanCompiler, LeanToolchain
+from minerva.adapter.sandbox import TemporaryBuildSandbox
+from minerva.application.build.use_case import CompileSnapshot
 from minerva.application.environment.model import Limits
 from minerva.application.environment.repository import EnvironmentRepository
 from minerva.application.environment.use_case import ResolveEnvironment
+from minerva.application.snapshot.model import Snapshot
 from minerva.config import Settings
 
 
 class MinervaTools:
     """MCP tool surface. Each method is registered by reference on the server."""
 
-    def __init__(self, environment: EnvironmentRepository, limits: Limits) -> None:
+    def __init__(self, environment: EnvironmentRepository, build: CompileSnapshot, limits: Limits) -> None:
         self._environment = environment
+        self._build = build
         self._limits = limits
 
     def environment(self) -> dict[str, Any]:
@@ -26,12 +30,26 @@ class MinervaTools:
             "limits": self._limits.to_dict(),
         }
 
+    def compile(
+        self,
+        snapshot: dict[str, Any],
+        roots: list[str] | None = None,
+        wait_ms: int = 3000,
+    ) -> dict[str, Any]:
+        parsed = Snapshot.from_arguments(snapshot, roots)
+        return self._build.execute(parsed).to_dict()
+
 
 class MinervaServer:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
         environment = ResolveEnvironment(LeanToolchain(settings.lean_bin))
-        tools = MinervaTools(environment, settings.limits)
+        build = CompileSnapshot(
+            environment=environment,
+            sandbox=TemporaryBuildSandbox(),
+            compiler=LeanCompiler(settings.lean_bin),
+        )
+        tools = MinervaTools(environment, build, settings.limits)
         self._mcp = MCPServer(
             "minerva",
             version="0.1.0",
@@ -41,6 +59,13 @@ class MinervaServer:
             tools.environment,
             name="environment",
             description="Return the fixed Lean environment and its limits.",
+        )
+        self._mcp.add_tool(
+            tools.compile,
+            name="compile",
+            description=(
+                "Compile an inline single-file snapshot and return structured diagnostics."
+            ),
         )
 
     def asgi_app(self):

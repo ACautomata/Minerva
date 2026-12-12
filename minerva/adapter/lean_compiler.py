@@ -1,6 +1,10 @@
+import json
+import os
 import re
 import subprocess
 from pathlib import Path
+
+from minerva.application.build.model import CompilerRun, RawDiagnostic
 
 
 class LeanToolchain:
@@ -29,3 +33,53 @@ class LeanToolchain:
             check=True,
         )
         return Path(completed.stdout.strip()) / "lib" / "lean"
+
+
+class LeanCompiler:
+    """Drive ``lean --json`` per source file in a prepared workspace."""
+
+    def __init__(self, lean_bin: str) -> None:
+        self._lean_bin = lean_bin
+
+    def compile(
+        self,
+        source_path: str,
+        workspace_root: Path,
+        olean_directory: Path,
+    ) -> CompilerRun:
+        environment = dict(os.environ)
+        environment["LEAN_PATH"] = str(olean_directory)
+        completed = subprocess.run(
+            [self._lean_bin, "--json", source_path],
+            cwd=workspace_root,
+            env=environment,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        diagnostics = [
+            diagnostic
+            for line in completed.stdout.splitlines()
+            if line.strip()
+            if (diagnostic := self._parse_diagnostic(line)) is not None
+        ]
+        return CompilerRun(exit_code=completed.returncode, diagnostics=tuple(diagnostics))
+
+    def _parse_diagnostic(self, line: str) -> RawDiagnostic | None:
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(payload, dict):
+            return None
+        position = payload.get("pos") or {}
+        end = payload.get("endPos") or position
+        return RawDiagnostic(
+            line=int(position.get("line", 1)),
+            column=int(position.get("column", 0)),
+            end_line=int(end.get("line", position.get("line", 1))),
+            end_column=int(end.get("column", position.get("column", 0))),
+            severity=str(payload.get("severity", "error")),
+            message=str(payload.get("data", "")),
+        )

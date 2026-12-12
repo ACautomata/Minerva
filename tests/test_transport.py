@@ -56,6 +56,7 @@ def test_authorized_stateless_post_succeeds(server):
     result = response.json()["result"]
     assert result["isError"] is False
     assert "environment_id" in result["content"][0]["text"]
+    assert "mcp-session-id" not in response.headers
 
 
 def test_get_is_method_not_allowed(server):
