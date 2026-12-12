@@ -19,6 +19,9 @@ class Settings:
     ``MINERVA_MAX_BUILD_SECONDS`` lowers the per-build wall clock (tests use a
     small value); ``MINERVA_MAX_CONCURRENT_BUILDS`` caps concurrency and
     ``MINERVA_SANDBOX_BACKEND`` selects ``auto``, ``linux`` or ``portable``.
+    ``MINERVA_MAX_FILES``, ``MINERVA_MAX_SOURCE_BYTES`` and
+    ``MINERVA_MAX_COMPRESSION_RATIO`` tune the snapshot-archive limits; the
+    ratio is the decompressed-to-compressed guard against transfer bombs.
     """
 
     token: str = DEFAULT_TOKEN

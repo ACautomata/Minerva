@@ -86,7 +86,8 @@ class MinervaServer:
             tools.compile,
             name="compile",
             description=(
-                "Compile an inline snapshot of source files in an isolated build and "
+                "Compile a snapshot of source files, submitted either as an inline "
+                "manifest or as a gzip+base64 archive, in an isolated build and "
                 "return structured diagnostics."
             ),
         )
