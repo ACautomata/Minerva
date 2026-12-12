@@ -66,6 +66,9 @@ class MinervaServer:
             LeanToolchain(settings.lean_bin),
             EnvironmentManifestFile(settings.environment_manifest).load(),
         )
+        # Resolve eagerly: a host that does not match the declared manifest must
+        # fail at startup, not on the first client's environment() call.
+        environment.current()
         module_cache = ModuleCache(FileOleanStore(settings.cache_dir))
         build = CompileSnapshot(
             environment=environment,
