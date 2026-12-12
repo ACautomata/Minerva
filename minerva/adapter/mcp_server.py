@@ -8,8 +8,10 @@ from starlette.types import ASGIApp
 from minerva.adapter.auth import BearerAuthMiddleware, MCPTransportMiddleware
 from minerva.adapter.content_store import FileContentStore
 from minerva.adapter.lean_compiler import LeanCompiler, LeanToolchain
+from minerva.adapter.olean_store import FileOleanStore
 from minerva.adapter.sandbox import SandboxFactory
-from minerva.application.build.use_case import CompileSnapshot
+from minerva.application.build.use_case import CompileModules, CompileSnapshot
+from minerva.application.cache.use_case import ModuleCache
 from minerva.application.environment.model import Limits
 from minerva.application.environment.repository import EnvironmentRepository
 from minerva.application.environment.use_case import ResolveEnvironment
@@ -60,10 +62,11 @@ class MinervaServer:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
         environment = ResolveEnvironment(LeanToolchain(settings.lean_bin))
+        module_cache = ModuleCache(FileOleanStore(settings.cache_dir))
         build = CompileSnapshot(
             environment=environment,
             sandbox=SandboxFactory.from_settings(settings),
-            compiler=LeanCompiler(settings.lean_bin),
+            modules=CompileModules(LeanCompiler(settings.lean_bin), module_cache),
             limits=settings.limits,
             snapshot=SnapshotParser(),
             planner=PlanBuild(),

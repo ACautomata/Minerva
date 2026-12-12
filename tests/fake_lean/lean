@@ -73,6 +73,26 @@ def default_prefix():
     return prefix
 
 
+def workspace_oleans():
+    """Hash the oleans visible in the build workspace, for cache assertions."""
+    cwd = pathlib.Path(os.getcwd())
+    found = {}
+    for path in sorted(cwd.rglob("*.olean")):
+        found[str(path.relative_to(cwd))] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return found
+
+
+def olean_payload(content):
+    """A deterministic stand-in for Lean's olean: derived from the source bytes."""
+    return b"olean:" + hashlib.sha256(content).hexdigest().encode("ascii")
+
+
+def write_artifact(source, content):
+    target = pathlib.Path(source).with_suffix(".olean")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(olean_payload(content))
+
+
 def main(argv):
     script = load_script()
     if "--version" in argv:
@@ -113,6 +133,7 @@ def main(argv):
             "started_at": time.time(),
             "child_pid": child.pid if child is not None else None,
             "network_connected": probe_network(response.get("probe_network")),
+            "workspace_oleans": workspace_oleans(),
         }
     )
 
@@ -124,10 +145,11 @@ def main(argv):
     for diagnostic in diagnostics:
         diagnostic.setdefault("fileName", source)
         print(json.dumps(diagnostic))
-    if "exit_code" in response:
-        return int(response["exit_code"])
     has_error = any(diagnostic.get("severity") == "error" for diagnostic in diagnostics)
-    return 1 if has_error else 0
+    exit_code = int(response["exit_code"]) if "exit_code" in response else (1 if has_error else 0)
+    if exit_code == 0:
+        write_artifact(source, content)
+    return exit_code
 
 
 if __name__ == "__main__":

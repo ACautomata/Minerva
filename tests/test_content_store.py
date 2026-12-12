@@ -39,7 +39,9 @@ async def test_digest_only_resubmission_after_upload_builds_without_new_content(
         remembered = await server.call_tool(session, "compile", manifest)
 
     assert remembered["status"] == "done"
-    assert [call["file"] for call in fake_toolchain.calls()] == ["Main.lean"]
+    # The uploaded snapshot was compiled once; the digest-only resubmission is
+    # served entirely from the per-module olean cache.
+    assert fake_toolchain.calls() == []
 
 
 async def test_chunked_rounds_build_only_once_every_content_has_arrived(

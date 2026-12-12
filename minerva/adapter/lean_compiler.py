@@ -77,7 +77,12 @@ class LeanCompiler:
         timeout_seconds: float,
     ) -> CompilerRun:
         environment = dict(os.environ)
-        environment["LEAN_PATH"] = str(olean_directory)
+        # The workspace comes first so a module sees the oleans built (or
+        # materialised from the cache) for its snapshot dependencies; the
+        # fixed environment's oleans follow as the fallback.
+        environment["LEAN_PATH"] = os.pathsep.join(
+            (str(workspace.root), str(olean_directory))
+        )
         command = [*workspace.policy.launcher, self._lean_bin, "--json", source_path]
         process = subprocess.Popen(
             command,

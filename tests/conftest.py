@@ -110,7 +110,11 @@ def fake_toolchain(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def start_server():
+def start_server(tmp_path, monkeypatch):
+    # Every test gets its own build cache unless one was configured explicitly,
+    # so a cached olean can never leak between tests or into the user's cache.
+    if "MINERVA_CACHE_DIR" not in os.environ:
+        monkeypatch.setenv("MINERVA_CACHE_DIR", str(tmp_path / "minerva-cache"))
     started = []
 
     def _start(token: str = TEST_TOKEN):
