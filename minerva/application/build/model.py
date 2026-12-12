@@ -4,6 +4,35 @@ from typing import Any
 
 MAX_DIAGNOSTICS = 200
 MAX_DIAGNOSTIC_BYTES = 64 * 1024
+TIMEOUT_MESSAGE_PREFIX = "timeout: build exceeded"
+
+
+@dataclass(frozen=True)
+class SandboxCapabilities:
+    """Isolation guarantees a sandbox backend can actually enforce."""
+
+    network_isolation: bool
+    unprivileged_uid: bool
+
+
+@dataclass(frozen=True)
+class SandboxPolicy:
+    """How a compiler process is confined inside one build workspace.
+
+    The policy is data only; the compiler driver interprets it. ``launcher`` is
+    an executable prefix (for example ``bwrap --unshare-net ...``) prepended to
+    every compiler command; it already carries the workspace paths. ``run_as_uid``
+    and ``run_as_gid`` ask the driver to drop privileges before ``exec`` (used
+    when the server itself runs as root). ``max_memory_bytes`` and
+    ``max_cpu_seconds`` are applied as ``RLIMIT_AS`` and ``RLIMIT_CPU`` where the
+    host supports them.
+    """
+
+    max_memory_bytes: int
+    max_cpu_seconds: int
+    run_as_uid: int | None = None
+    run_as_gid: int | None = None
+    launcher: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -22,6 +51,8 @@ class RawDiagnostic:
 class CompilerRun:
     exit_code: int
     diagnostics: tuple[RawDiagnostic, ...]
+    timed_out: bool = False
+
 
 
 @dataclass(frozen=True)
@@ -44,6 +75,26 @@ class Diagnostic:
             end_column=raw.end_column + 1,
             severity=raw.severity,
             message=raw.message,
+        )
+
+    @classmethod
+    def timeout(cls, file: str, seconds: int) -> "Diagnostic":
+        """The single diagnostic a timed-out build returns.
+
+        It keeps Lean's ``error`` severity so that ``ok`` stays false for every
+        client that only branches on severity. The message starts with the
+        stable marker ``timeout: build exceeded <N>s`` so clients can recognise
+        it without parsing free text; the file is the module that was running
+        when the deadline expired (empty when no module had started).
+        """
+        return cls(
+            file=file,
+            line=1,
+            column=1,
+            end_line=1,
+            end_column=1,
+            severity="error",
+            message=f"{TIMEOUT_MESSAGE_PREFIX} {seconds}s",
         )
 
     def is_error(self) -> bool:

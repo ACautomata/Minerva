@@ -5,7 +5,7 @@ from starlette.types import ASGIApp
 
 from minerva.adapter.auth import BearerAuthMiddleware, MCPTransportMiddleware
 from minerva.adapter.lean_compiler import LeanCompiler, LeanToolchain
-from minerva.adapter.sandbox import TemporaryBuildSandbox
+from minerva.adapter.sandbox import SandboxFactory
 from minerva.application.build.use_case import CompileSnapshot
 from minerva.application.environment.model import Limits
 from minerva.application.environment.repository import EnvironmentRepository
@@ -47,8 +47,10 @@ class MinervaServer:
         environment = ResolveEnvironment(LeanToolchain(settings.lean_bin))
         build = CompileSnapshot(
             environment=environment,
-            sandbox=TemporaryBuildSandbox(),
+            sandbox=SandboxFactory.from_settings(settings),
             compiler=LeanCompiler(settings.lean_bin),
+            limits=settings.limits,
+            max_concurrent_builds=settings.max_concurrent_builds,
         )
         tools = MinervaTools(environment, build, settings.limits)
         self._mcp = MCPServer(
