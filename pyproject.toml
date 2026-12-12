@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "minerva"
+version = "0.1.0"
+description = "Stateless MCP service for compiling Lean 4 snapshots"
+requires-python = ">=3.12"
+dependencies = ["mcp>=2.3,<3"]
+
+[project.scripts]
+minerva = "minerva.main:main"
+
+[tool.setuptools.packages.find]
+include = ["minerva*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Scriptable stand-in for the Lean toolchain.
+
+Driven by MINERVA_FAKE_LEAN_SCRIPT (JSON) and MINERVA_FAKE_LEAN_LOG (JSONL).
+Compile invocations append one JSONL record to the call log; toolchain probes
+(--version / --print-prefix) do not, so assertions about compilation see only
+compilation work.
+"""
+
+import hashlib
+import json
+import os
+import pathlib
+import sys
+import tempfile
+
+
+def load_script():
+    path = os.environ.get("MINERVA_FAKE_LEAN_SCRIPT")
+    if not path:
+        return {}
+    try:
+        return json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+
+
+def append_call(entry):
+    path = os.environ.get("MINERVA_FAKE_LEAN_LOG")
+    if not path:
+        return
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(entry, sort_keys=True) + "\n")
+
+
+def response_for(script, source):
+    responses = script.get("responses", {})
+    if source in responses:
+        return responses[source]
+    name = pathlib.Path(source).name
+    if name in responses:
+        return responses[name]
+    return script.get("default", {"exit_code": 0, "diagnostics": []})
+
+
+def main(argv):
+    script = load_script()
+    if "--version" in argv:
+        print(f"Lean (version {script.get('version', '4.36.0')}, fake-test-toolchain, Release)")
+        return 0
+    if "--print-prefix" in argv:
+        prefix = (
+            script.get("prefix")
+            or os.environ.get("MINERVA_FAKE_LEAN_PREFIX")
+            or os.path.join(tempfile.gettempdir(), "minerva-fake-lean-prefix")
+        )
+        print(prefix)
+        return 0
+
+    source = next((arg for arg in argv if arg.endswith(".lean")), None)
+    if source is None:
+        print("fake lean: no source file argument", file=sys.stderr)
+        return 2
+
+    try:
+        content = pathlib.Path(source).read_bytes()
+    except FileNotFoundError:
+        content = b""
+    append_call(
+        {
+            "argv": list(argv),
+            "file": source,
+            "content_sha256": hashlib.sha256(content).hexdigest(),
+            "lean_path": os.environ.get("LEAN_PATH"),
+            "cwd": os.getcwd(),
+        }
+    )
+
+    response = response_for(script, source)
+    diagnostics = response.get("diagnostics", [])
+    for diagnostic in diagnostics:
+        diagnostic.setdefault("fileName", source)
+        print(json.dumps(diagnostic))
+    if "exit_code" in response:
+        return int(response["exit_code"])
+    has_error = any(diagnostic.get("severity") == "error" for diagnostic in diagnostics)
+    return 1 if has_error else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
