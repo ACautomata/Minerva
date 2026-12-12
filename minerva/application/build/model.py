@@ -1,4 +1,5 @@
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -77,6 +78,19 @@ class Diagnostic:
         )
 
     @classmethod
+    def from_dict(cls, payload: Mapping[str, Any]) -> "Diagnostic":
+        """Rebuild a diagnostic persisted next to a cached olean."""
+        return cls(
+            file=str(payload["file"]),
+            line=int(payload["line"]),
+            column=int(payload["column"]),
+            end_line=int(payload["endLine"]),
+            end_column=int(payload["endColumn"]),
+            severity=str(payload["severity"]),
+            message=str(payload["message"]),
+        )
+
+    @classmethod
     def timeout(cls, file: str, seconds: int) -> "Diagnostic":
         """The single diagnostic a timed-out build returns.
 
@@ -132,6 +146,19 @@ class DiagnosticBudget:
             kept.append(diagnostic)
             used_bytes += len(encoded)
         return tuple(kept), len(diagnostics) - len(kept)
+
+
+@dataclass(frozen=True)
+class ModuleCompilation:
+    """What compiling a plan's modules produced before budget truncation.
+
+    ``timed_out_file`` names the module that was running (or was next to run)
+    when the build's wall clock expired; the caller replaces the partial
+    diagnostics with the single timeout diagnostic, as it always has.
+    """
+
+    diagnostics: tuple[Diagnostic, ...]
+    timed_out_file: str | None = None
 
 
 @dataclass(frozen=True)

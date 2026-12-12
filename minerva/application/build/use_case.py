@@ -5,12 +5,20 @@ import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from hashlib import sha256
+from pathlib import Path
 from typing import Any
 
-from minerva.application.build.model import BuildResult, Diagnostic, DiagnosticBudget
-from minerva.application.build.repository import BuildSandbox, CompilerDriver
+from minerva.application.build.model import (
+    BuildResult,
+    Diagnostic,
+    DiagnosticBudget,
+    ModuleCompilation,
+)
+from minerva.application.build.repository import BuildSandbox, BuildWorkspace, CompilerDriver
+from minerva.application.cache.use_case import ModuleCache
 from minerva.application.environment.model import Environment, Limits
 from minerva.application.environment.repository import EnvironmentRepository
+from minerva.application.graph.model import BuildPlan
 from minerva.application.graph.use_case import PlanBuild
 from minerva.application.snapshot.archive import ArchiveDecoder
 from minerva.application.snapshot.model import MissingContent, Snapshot, SnapshotError, SourceFile
@@ -38,6 +46,90 @@ class BuildSlots:
             yield
 
 
+class CompileModules:
+    """Compile a plan's modules one by one, reusing cached oleans.
+
+    Modules arrive in the planner's topological order. A module whose own cache
+    key hits -- and whose dependencies are all present in the workspace -- is
+    satisfied by materialising the cached olean at its import path and replaying
+    its stored diagnostics; the compiler is never invoked. Otherwise the module
+    is compiled and, if it produced no error, its olean and diagnostics are
+    persisted under the key.
+
+    A module with an error diagnostic is not cached. Its transitive dependents
+    are not compiled and record nothing: their imports cannot be satisfied.
+    """
+
+    def __init__(self, compiler: CompilerDriver, cache: ModuleCache) -> None:
+        self._compiler = compiler
+        self._cache = cache
+
+    def compile(
+        self,
+        plan: BuildPlan,
+        environment: Environment,
+        workspace: BuildWorkspace,
+        deadline: float,
+    ) -> ModuleCompilation:
+        keys = self._cache.keys(plan, environment)
+        sources = {source.module: source for source in plan.files}
+        built: set[str] = set()
+        blocked: set[str] = set()
+        diagnostics: list[Diagnostic] = []
+
+        for source in plan.files:
+            module = source.module
+            dependencies = [name for name in source.imports if name in sources]
+            if any(dependency in blocked for dependency in dependencies):
+                blocked.add(module)
+                continue
+
+            key = keys.key_for(module)
+            cached = self._cache.find(environment, key, source)
+            if cached is not None and all(dependency in built for dependency in dependencies):
+                self._materialise(workspace, source, cached.olean)
+                diagnostics.extend(cached.diagnostics)
+                built.add(module)
+                continue
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return ModuleCompilation(tuple(diagnostics), source.path)
+            run = self._compiler.compile(
+                source.path, workspace, environment.olean_directory, remaining
+            )
+            if run.timed_out:
+                return ModuleCompilation(tuple(diagnostics), source.path)
+
+            produced = tuple(Diagnostic.from_lean(raw, source.path) for raw in run.diagnostics)
+            diagnostics.extend(produced)
+            if run.exit_code != 0 or any(item.is_error() for item in produced):
+                blocked.add(module)
+                continue
+
+            artifact = self._artifact(workspace, source)
+            if artifact is not None:
+                self._cache.store(environment, key, source, artifact, produced)
+            built.add(module)
+
+        return ModuleCompilation(tuple(diagnostics))
+
+    def _artifact(self, workspace: BuildWorkspace, source: SourceFile) -> bytes | None:
+        path = self._olean_path(workspace, source)
+        try:
+            return path.read_bytes()
+        except FileNotFoundError:
+            return None
+
+    def _materialise(self, workspace: BuildWorkspace, source: SourceFile, olean: bytes) -> None:
+        path = self._olean_path(workspace, source)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(olean)
+
+    def _olean_path(self, workspace: BuildWorkspace, source: SourceFile) -> Path:
+        return (workspace.root / source.path).with_suffix(".olean")
+
+
 class CompileSnapshot:
     """Compile the modules reachable from a snapshot's roots in a fresh sandbox.
 
@@ -50,7 +142,7 @@ class CompileSnapshot:
         self,
         environment: EnvironmentRepository,
         sandbox: BuildSandbox,
-        compiler: CompilerDriver,
+        modules: CompileModules,
         limits: Limits,
         snapshot: SnapshotParser,
         planner: PlanBuild,
@@ -61,7 +153,7 @@ class CompileSnapshot:
     ) -> None:
         self._environment = environment
         self._sandbox = sandbox
-        self._compiler = compiler
+        self._modules = modules
         self._limits = limits
         self._snapshot = snapshot
         self._planner = planner
@@ -98,26 +190,14 @@ class CompileSnapshot:
     def _compile(self, snapshot: Snapshot, environment: Environment) -> BuildResult:
         deadline = time.monotonic() + self._limits.max_build_seconds
         plan = self._planner.plan(snapshot, environment)
-        diagnostics: list[Diagnostic] = []
-        timed_out_file = ""
         with self._sandbox.create(snapshot.files, self._limits) as workspace:
-            for source in plan.files:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    timed_out_file = source.path
-                    break
-                run = self._compiler.compile(
-                    source.path, workspace, environment.olean_directory, remaining
-                )
-                if run.timed_out:
-                    timed_out_file = source.path
-                    break
-                diagnostics.extend(
-                    Diagnostic.from_lean(raw, source.path) for raw in run.diagnostics
-                )
+            compiled = self._modules.compile(plan, environment, workspace, deadline)
 
-        if timed_out_file:
-            diagnostics = [Diagnostic.timeout(timed_out_file, self._limits.max_build_seconds)]
+        diagnostics = list(compiled.diagnostics)
+        if compiled.timed_out_file is not None:
+            diagnostics = [
+                Diagnostic.timeout(compiled.timed_out_file, self._limits.max_build_seconds)
+            ]
 
         returned, dropped = self._budget.apply(diagnostics)
         return BuildResult(

@@ -224,13 +224,17 @@ async def test_diagnostics_are_attributed_to_their_own_file(server, fake_toolcha
             },
         }
     )
+    # Both files are independent so that the failing one does not suppress the
+    # other; suppressing a failing module's dependents is covered by the
+    # incremental-cache tests.
+    independent_main = "def main : Nat := 1\n"
 
     async with server.mcp_client() as session:
         result = await server.call_tool(
             session,
             "compile",
             snapshot(
-                {"path": "Main.lean", "content": MAIN_SOURCE},
+                {"path": "Main.lean", "content": independent_main},
                 {"path": "Lib.lean", "content": LIB_SOURCE},
             ),
         )
