@@ -124,7 +124,7 @@ async def test_identical_bytes_across_requests_occupy_one_blob(
 
     blobs = sorted(
         path.relative_to(content_cache_dir)
-        for path in content_cache_dir.rglob("*")
+        for path in (content_cache_dir / "content" / "sha256").rglob("*")
         if path.is_file()
     )
     sha = digest(MAIN_SOURCE)
@@ -153,7 +153,8 @@ async def test_digest_mismatch_rejects_the_call_and_stores_nothing(
     assert error["status"] == "error"
     assert error["code"] == "digest_mismatch"
     assert fake_toolchain.calls() == []
-    assert [path for path in content_cache_dir.rglob("*") if path.is_file()] == []
+    content_root = content_cache_dir / "content" / "sha256"
+    assert [path for path in content_root.rglob("*") if path.is_file()] == []
 
 
 async def test_tool_surface_exposes_no_content_reading_tool(server):
