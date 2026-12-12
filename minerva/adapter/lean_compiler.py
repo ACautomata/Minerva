@@ -4,9 +4,15 @@ import re
 import resource
 import signal
 import subprocess
+import time
 from pathlib import Path
 
-from minerva.application.build.model import CompilerRun, RawDiagnostic, SandboxPolicy
+from minerva.application.build.model import (
+    BuildCancellation,
+    CompilerRun,
+    RawDiagnostic,
+    SandboxPolicy,
+)
 from minerva.application.build.repository import BuildWorkspace
 
 
@@ -61,10 +67,15 @@ class LeanCompiler:
     """Drive ``lean --json`` per source file in a prepared workspace.
 
     Each invocation runs in its own process group (``start_new_session``) so a
-    wall-clock timeout can SIGKILL the compiler together with everything it
-    spawned, leaving no orphans. The sandbox policy supplies the launcher
-    (network namespace, uid), the memory/CPU rlimits, and the privilege drop.
+    wall-clock timeout or a cancel can SIGKILL the compiler together with
+    everything it spawned, leaving no orphans. The sandbox policy supplies the
+    launcher (network namespace, uid), the memory/CPU rlimits, and the
+    privilege drop. The wait loop re-checks cancellation between short polls,
+    so a cancel reaches the child promptly rather than at the next module
+    boundary.
     """
+
+    POLL_SECONDS = 0.05
 
     def __init__(self, lean_bin: str) -> None:
         self._lean_bin = lean_bin
@@ -75,6 +86,7 @@ class LeanCompiler:
         workspace: BuildWorkspace,
         olean_directory: Path,
         timeout_seconds: float,
+        cancellation: BuildCancellation,
     ) -> CompilerRun:
         environment = dict(os.environ)
         # The workspace comes first so a module sees the oleans built (or
@@ -96,11 +108,22 @@ class LeanCompiler:
             start_new_session=True,
             preexec_fn=self._preexec(workspace.policy),
         )
-        try:
-            stdout, _stderr = process.communicate(timeout=timeout_seconds)
-        except subprocess.TimeoutExpired:
-            self._kill_process_group(process)
-            return CompilerRun(exit_code=-1, diagnostics=(), timed_out=True)
+        deadline = time.monotonic() + timeout_seconds
+        while True:
+            if cancellation.is_cancelled():
+                self._kill_process_group(process)
+                return CompilerRun(exit_code=-1, diagnostics=(), cancelled=True)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self._kill_process_group(process)
+                return CompilerRun(exit_code=-1, diagnostics=(), timed_out=True)
+            try:
+                stdout, _stderr = process.communicate(
+                    timeout=min(remaining, self.POLL_SECONDS)
+                )
+            except subprocess.TimeoutExpired:
+                continue
+            break
 
         diagnostics = [
             diagnostic

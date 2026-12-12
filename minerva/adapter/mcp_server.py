@@ -6,11 +6,13 @@ from mcp.types import CallToolResult, TextContent
 from starlette.types import ASGIApp
 
 from minerva.adapter.auth import BearerAuthMiddleware, MCPTransportMiddleware
+from minerva.adapter.build_record_store import FileBuildRecordStore
 from minerva.adapter.content_store import FileContentStore
 from minerva.adapter.lean_compiler import LeanCompiler, LeanToolchain
 from minerva.adapter.olean_store import FileOleanStore
 from minerva.adapter.sandbox import SandboxFactory
-from minerva.application.build.use_case import CompileModules, CompileSnapshot
+from minerva.application.build.model import BuildError
+from minerva.application.build.use_case import BuildLifecycle, CompileModules, CompileSnapshot
 from minerva.application.cache.use_case import ModuleCache
 from minerva.application.environment.model import Limits
 from minerva.application.environment.repository import EnvironmentRepository
@@ -25,7 +27,12 @@ from minerva.config import Settings
 class MinervaTools:
     """MCP tool surface. Each method is registered by reference on the server."""
 
-    def __init__(self, environment: EnvironmentRepository, build: CompileSnapshot, limits: Limits) -> None:
+    def __init__(
+        self,
+        environment: EnvironmentRepository,
+        build: BuildLifecycle,
+        limits: Limits,
+    ) -> None:
         self._environment = environment
         self._build = build
         self._limits = limits
@@ -46,10 +53,20 @@ class MinervaTools:
         wait_ms: int = 3000,
     ) -> CallToolResult:
         try:
-            result = self._build.execute(snapshot, roots)
-        except SnapshotError as error:
+            payload = self._build.compile(snapshot, roots, wait_ms)
+        except (SnapshotError, BuildError) as error:
             return self._tool_result(error.to_dict(), is_error=True)
-        return self._tool_result(result.to_dict())
+        return self._tool_result(payload)
+
+    def get_build(self, build_id: str) -> CallToolResult:
+        try:
+            payload = self._build.get(build_id)
+        except BuildError as error:
+            return self._tool_result(error.to_dict(), is_error=True)
+        return self._tool_result(payload)
+
+    def cancel_build(self, build_id: str) -> CallToolResult:
+        return self._tool_result(self._build.cancel(build_id))
 
     def _tool_result(self, payload: dict[str, Any], is_error: bool = False) -> CallToolResult:
         # The SDK prefixes messages it wraps as ToolError (``Error executing tool
@@ -64,7 +81,6 @@ class MinervaServer:
         environment = ResolveEnvironment(LeanToolchain(settings.lean_bin))
         module_cache = ModuleCache(FileOleanStore(settings.cache_dir))
         build = CompileSnapshot(
-            environment=environment,
             sandbox=SandboxFactory.from_settings(settings),
             modules=CompileModules(LeanCompiler(settings.lean_bin), module_cache),
             limits=settings.limits,
@@ -74,7 +90,11 @@ class MinervaServer:
             archive=ArchiveDecoder(),
             max_concurrent_builds=settings.max_concurrent_builds,
         )
-        tools = MinervaTools(environment, build, settings.limits)
+        tools = MinervaTools(
+            environment,
+            BuildLifecycle(build, environment, FileBuildRecordStore(settings.cache_dir)),
+            settings.limits,
+        )
         self._mcp = MCPServer(
             "minerva",
             version="0.1.0",
@@ -93,6 +113,16 @@ class MinervaServer:
                 "manifest or as a gzip+base64 archive, in an isolated build and "
                 "return structured diagnostics."
             ),
+        )
+        self._mcp.add_tool(
+            tools.get_build,
+            name="get_build",
+            description="Return the status and, once finished, the result of a build.",
+        )
+        self._mcp.add_tool(
+            tools.cancel_build,
+            name="cancel_build",
+            description="Stop a running or queued build. Unknown and finished builds report not_found.",
         )
 
     def asgi_app(self) -> ASGIApp:

@@ -163,4 +163,9 @@ async def test_tool_surface_exposes_no_content_reading_tool(server):
     async with server.mcp_client() as session:
         listing = await session.list_tools()
 
-    assert {tool.name for tool in listing.tools} == {"environment", "compile"}
+    assert {tool.name for tool in listing.tools} == {
+        "environment",
+        "compile",
+        "get_build",
+        "cancel_build",
+    }
