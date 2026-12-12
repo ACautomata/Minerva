@@ -38,12 +38,6 @@ class Snapshot:
     files: tuple[SourceFile, ...]
     roots: tuple[str, ...]
 
-    def is_empty(self) -> bool:
-        return not self.files
-
-    def missing_content(self) -> tuple[str, ...]:
-        return tuple(source.path for source in self.files if source.is_content_less())
-
 
 @dataclass(frozen=True)
 class MissingContent:

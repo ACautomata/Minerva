@@ -16,6 +16,3 @@ class BuildPlan:
     """The modules a build compiles, in dependency order."""
 
     files: tuple[SourceFile, ...]
-
-    def is_empty(self) -> bool:
-        return not self.files

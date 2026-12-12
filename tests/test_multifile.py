@@ -36,6 +36,25 @@ async def test_multi_file_snapshot_compiles_dependencies_before_dependents(serve
     assert [call["file"] for call in fake_toolchain.calls()] == ["Lib.lean", "Main.lean"]
 
 
+async def test_leading_whitespace_before_import_is_tolerated(server, fake_toolchain):
+    fake_toolchain.write_script()
+    lib = "    import Std\n\ndef lib : Nat := 1\n"
+    main = "\timport Lib\n\ndef main : Nat := lib\n"
+
+    async with server.mcp_client() as session:
+        result = await server.call_tool(
+            session,
+            "compile",
+            snapshot(
+                {"path": "Main.lean", "content": main},
+                {"path": "Lib.lean", "content": lib},
+            ),
+        )
+
+    assert result["status"] == "done"
+    assert [call["file"] for call in fake_toolchain.calls()] == ["Lib.lean", "Main.lean"]
+
+
 async def test_omitted_roots_match_the_inferred_entry_module(server, fake_toolchain):
     fake_toolchain.write_script()
     files = (
