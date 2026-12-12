@@ -15,12 +15,10 @@ from minerva.application.build.model import (
     BuildState,
     ModuleCompilation,
 )
-from minerva.application.diagnostics.model import Diagnostic, DiagnosticBudget
 from minerva.application.build.repository import (
     BuildIdentitySource,
     BuildRecordStore,
     BuildSandbox,
-    BuildService,
     BuildWorkspace,
     CompilerDriver,
     ModuleCompiler,
@@ -28,6 +26,7 @@ from minerva.application.build.repository import (
     WorkspaceOleans,
 )
 from minerva.application.cache.repository import ModuleArtifacts
+from minerva.application.diagnostics.model import Diagnostic, DiagnosticBudget
 from minerva.application.environment.model import Environment, Limits
 from minerva.application.environment.repository import EnvironmentRepository
 from minerva.application.error import DomainError
